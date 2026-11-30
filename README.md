@@ -1,4 +1,4 @@
-# TikTok Content Report Automation & Calculator — User Guide
+# TikTok Content Report Automation & Calculator - User Guide
 
 This guide covers the complete daily operational workflow for end users: one-time initial machine setup, automated report downloading from TikTok Seller Center, metric aggregation into a consolidated Excel workbook mapped against your internal Google Sheet, and disk cleanup for old daily reports.
 
