@@ -14,7 +14,7 @@
         <img src="../../assets/icons/icon32.png" width="30" height="30" alt="TikTok Shop Calc" class="logo-img" />
         <div>
           <h1 class="app-title">TikTok Content Calc</h1>
-          <p class="app-subtitle">Content report Calculator</p>
+          <p class="app-subtitle">API Export Engine v3.0</p>
         </div>
       </div>
       <div id="connection-status" class="status-badge status-waiting">
@@ -37,9 +37,9 @@
         </button>
       </section>
 
-      <!-- Seller Data Card -->
+      <!-- Seller Data & Export Section -->
       <section id="seller-section" class="seller-section hidden">
-        <!-- Primary Seller ID Display with Modern Copy Button -->
+        <!-- Active Seller Card -->
         <div class="seller-id-card">
           <div class="seller-client-row">
             <span class="seller-client-label">Client:</span>
@@ -49,14 +49,12 @@
           <div class="code-box-wrapper">
             <div class="code-box">
               <code id="formatted-seller-id" class="code-value">--.TTK.--</code>
-              
-              <!-- Modern Web Guidance Copy Button with command/commandfor and live region outside -->
               <span class="copy-wrapper">
-                <button type="button" 
-                        class="copy-button" 
-                        command="--copy" 
-                        commandfor="formatted-seller-id" 
-                        aria-label="Copy Seller ID" 
+                <button type="button"
+                        class="copy-button"
+                        command="--copy"
+                        commandfor="formatted-seller-id"
+                        aria-label="Copy Seller ID"
                         title="Copy Seller ID">
                   <svg class="icon copy-icon" viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <rect x="9" y="9" width="13" height="13" rx="2" ry="2"></rect>
@@ -70,16 +68,28 @@
               </span>
             </div>
           </div>
+
+          <!-- Multi-Shop Batch Selector (shown when > 1 shop in session) -->
+          <div id="multi-shop-panel" class="multi-shop-panel hidden">
+            <div class="multi-shop-header">
+              <span class="routes-title" id="shop-selection-count">Shops (1 selected)</span>
+              <div class="shop-quick-actions">
+                <button type="button" id="btn-select-active" class="chip-btn" title="Select shops active in Google Sheets">Active</button>
+                <button type="button" id="btn-select-current" class="chip-btn" title="Select current tab shop only">Current</button>
+                <button type="button" id="btn-select-all" class="chip-btn" title="Select all detected shops">All</button>
+              </div>
+            </div>
+            <div id="shop-list" class="shop-list"></div>
+          </div>
         </div>
 
-        <!-- Report Navigation & Workflow Section -->
+        <!-- Period & Export Controls -->
         <div class="report-routes-card">
           <div class="routes-header">
             <span class="routes-title">1. Task Mode &amp; Period</span>
             <span class="routes-Region-hint" id="region-param-badge">?shop_region=--</span>
           </div>
 
-          <!-- Mode Switcher: Single Day vs Month -->
           <div class="mode-switch" role="tablist" aria-label="Report period mode">
             <button type="button" id="mode-btn-day" class="mode-btn active" data-mode="day" role="tab" aria-selected="true">
               Single Day (Daily)
@@ -89,36 +99,42 @@
             </button>
           </div>
 
-          <!-- Single Day Input -->
           <div id="field-day-wrapper" class="period-field-wrapper">
             <label class="date-field">
-              <span class="date-label">Target Date (LIVE: 1 click &middot; Video: 2 clicks)</span>
+              <span class="date-label">Target Date (Daily folder)</span>
               <input type="date" id="input-single-date" class="date-input" />
             </label>
           </div>
 
-          <!-- Month Input -->
           <div id="field-month-wrapper" class="period-field-wrapper hidden">
             <label class="date-field">
-              <span class="date-label">Target Month (Selects full month on calendar)</span>
+              <span class="date-label">Target Month (Monthly folder)</span>
               <input type="month" id="input-target-month" class="date-input" />
             </label>
           </div>
 
           <div class="routes-header routes-subheader">
-            <span class="routes-title">2. Export Reports</span>
+            <span class="routes-title">2. Export Reports (Direct API)</span>
           </div>
 
           <div class="workflow-actions">
-            <button type="button" id="btn-export-all" class="btn btn-primary" title="Export all LIVE and Video reports (up to 4 reports)">
-              &#9654; Auto Export All 4 Reports
+            <button type="button" id="btn-export-all" class="btn btn-primary" title="Export all LIVE and Video reports via direct API">
+              &#9654; Export All 4 Reports
             </button>
             <div class="routes-actions">
-              <button type="button" id="btn-export-live" class="btn btn-secondary btn-full" title="Export LIVE Details reports (Linked + Affiliate)">
-                Export LIVE Reports
+              <button type="button" id="btn-export-live" class="btn btn-secondary btn-full" title="Export LIVE reports (Linked + Affiliate)">
+                Export LIVE
               </button>
-              <button type="button" id="btn-export-video" class="btn btn-secondary btn-full" title="Export Video Details reports (Linked + Affiliate)">
-                Export Video Reports
+              <button type="button" id="btn-export-video" class="btn btn-secondary btn-full" title="Export Video reports (Linked + Affiliate)">
+                Export Video
+              </button>
+            </div>
+            <div id="job-control-row" class="job-control-row hidden">
+              <button type="button" id="btn-stop-export" class="btn btn-danger btn-full hidden">
+                &#9632; Stop Export
+              </button>
+              <button type="button" id="btn-retry-failed" class="btn btn-warning btn-full hidden">
+                &#8635; Retry Failed
               </button>
             </div>
           </div>
@@ -126,42 +142,23 @@
           <div id="workflow-log-box" class="workflow-log-box hidden" role="status" aria-live="polite"></div>
         </div>
 
-        <!-- Calculator Prep Section -->
-        <div class="calculator-preview">
-          <div class="calc-header">
-            <span class="calc-badge">Coming Soon</span>
-            <h3 class="calc-title">Report Calculator</h3>
+        <!-- Live Export Progress Panel -->
+        <div id="progress-card" class="report-routes-card hidden">
+          <div class="routes-header">
+            <span class="routes-title">3. Export Progress</span>
+            <span class="progress-summary" id="progress-summary">0 / 4</span>
           </div>
-          <p class="calc-desc">
-            Ready to calculate GMV, Impression, and Product Impression for this seller.
-          </p>
-        </div>
-      </section>
-      <!-- API Recorder (Phase 0 discovery) -->
-      <section class="report-routes-card" id="api-recorder-card">
-        <div class="routes-header">
-          <span class="routes-title">API Recorder (Dev)</span>
-          <span class="routes-Region-hint" id="api-record-count">0 calls</span>
-        </div>
-        <div class="workflow-actions">
-          <button type="button" id="btn-record-toggle" class="btn btn-secondary btn-full">
-            &#9679; Start Recording
-          </button>
-          <div class="routes-actions">
-            <button type="button" id="btn-record-download" class="btn btn-secondary btn-full">
-              Download Log
-            </button>
-            <button type="button" id="btn-record-clear" class="btn btn-ghost btn-full">
-              Clear Log
-            </button>
+          <div class="progress-bar-track">
+            <div class="progress-bar-fill" id="progress-bar-fill" style="width: 0%;"></div>
           </div>
+          <div id="progress-list" class="progress-list"></div>
         </div>
       </section>
     </main>
 
     <!-- Footer Controls -->
     <footer class="app-footer">
-      <button type="button" id="btn-refresh" class="btn btn-secondary" title="Refresh current tab">
+      <button type="button" id="btn-refresh" class="btn btn-secondary" title="Refresh seller info from current tab">
         <svg class="btn-icon" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
           <path d="M23 4v6h-6"></path>
           <path d="M1 20v-6h6"></path>

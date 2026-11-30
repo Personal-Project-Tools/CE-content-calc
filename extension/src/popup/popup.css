@@ -12,6 +12,7 @@
   --accent-blue: #38bdf8;
   --accent-green: #22c55e;
   --accent-yellow: #eab308;
+  --accent-red: #ef4444;
   --font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --radius-sm: 6px;
   --radius-md: 10px;
@@ -37,7 +38,7 @@
 }
 
 body {
-  width: 360px;
+  width: 380px;
   font-family: var(--font-family);
   background-color: var(--bg-primary);
   color: var(--text-primary);
@@ -49,8 +50,8 @@ body {
 .app-container {
   display: flex;
   flex-direction: column;
-  padding: 16px;
-  gap: 14px;
+  padding: 14px;
+  gap: 12px;
 }
 
 /* Header */
@@ -58,7 +59,7 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding-bottom: 12px;
+  padding-bottom: 10px;
   border-bottom: 1px solid var(--border-color);
 }
 
@@ -73,20 +74,6 @@ body {
   height: 30px;
   border-radius: var(--radius-sm);
   display: block;
-}
-
-.logo-badge {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  width: 32px;
-  height: 32px;
-  background: linear-gradient(135deg, var(--accent-pink), #e11d48);
-  color: #ffffff;
-  font-weight: 800;
-  font-size: 11px;
-  border-radius: var(--radius-sm);
-  box-shadow: 0 2px 10px rgba(254, 44, 85, 0.4);
 }
 
 .app-title {
@@ -176,18 +163,17 @@ body {
 .seller-section {
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 10px;
 }
 
 .seller-id-card {
   background-color: var(--bg-card);
   border: 1px solid var(--border-color);
   border-radius: var(--radius-md);
-  padding: 14px;
+  padding: 12px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
+  gap: 8px;
 }
 
 .seller-client-row {
@@ -230,7 +216,7 @@ body {
   background-color: rgba(0, 0, 0, 0.25);
   border: 1px solid rgba(56, 189, 248, 0.3);
   border-radius: var(--radius-sm);
-  padding: 8px 10px;
+  padding: 6px 10px;
   position: relative;
 }
 
@@ -242,7 +228,7 @@ body {
   word-break: break-all;
 }
 
-/* Modern Web Guidance: Copy Button with live region bubble */
+/* Copy Button */
 .copy-wrapper {
   position: relative;
   display: inline-flex;
@@ -271,12 +257,6 @@ body {
   border-color: var(--text-muted);
 }
 
-.copy-button:focus-visible {
-  outline: 2px solid var(--accent-pink);
-  outline-offset: 1px;
-}
-
-/* Icons toggle on copied state */
 .copy-button .check-icon {
   display: none;
   color: var(--accent-green);
@@ -294,7 +274,6 @@ body {
   border-color: var(--accent-green);
 }
 
-/* Confirmation bubble (live region) outside the button */
 .copy-wrapper .tip {
   position: absolute;
   bottom: calc(100% + 6px);
@@ -319,10 +298,103 @@ body {
   opacity: 1;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .copy-button, .copy-wrapper .tip {
-    transition: none !important;
-  }
+/* Multi-shop Selector */
+.multi-shop-panel {
+  border-top: 1px solid var(--border-color);
+  padding-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.multi-shop-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+
+.shop-quick-actions {
+  display: flex;
+  gap: 4px;
+}
+
+.chip-btn {
+  background: rgba(148, 163, 184, 0.12);
+  border: 1px solid var(--border-color);
+  color: var(--text-secondary);
+  border-radius: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+
+.chip-btn:hover {
+  color: var(--text-primary);
+  border-color: var(--accent-blue);
+}
+
+.shop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 120px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.shop-item {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 5px 7px;
+  border-radius: 5px;
+  background: rgba(0, 0, 0, 0.18);
+  border: 1px solid transparent;
+  cursor: pointer;
+  font-size: 11px;
+}
+
+.shop-item:hover {
+  border-color: var(--border-color);
+}
+
+.shop-item input[type="checkbox"] {
+  accent-color: var(--accent-pink);
+  flex-shrink: 0;
+}
+
+.shop-item-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  flex: 1;
+}
+
+.shop-item-name {
+  font-weight: 600;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.shop-item-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.badge-active {
+  font-size: 9px;
+  font-weight: 700;
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: rgba(34, 197, 94, 0.15);
+  color: var(--accent-green);
+  border: 1px solid rgba(34, 197, 94, 0.3);
+  flex-shrink: 0;
 }
 
 /* Report Routes Card */
@@ -361,7 +433,7 @@ body {
 }
 
 .routes-subheader {
-  margin-top: 4px;
+  margin-top: 2px;
   padding-top: 8px;
   border-top: 1px solid var(--border-color);
 }
@@ -426,7 +498,6 @@ body {
   padding: 5px 7px;
   width: 100%;
   outline: none;
-  transition: border-color 0.15s ease;
 }
 
 .date-input:focus {
@@ -436,8 +507,19 @@ body {
 .workflow-actions {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
   margin-top: 2px;
+}
+
+.routes-actions,
+.job-control-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 7px;
+}
+
+.job-control-row:has(> .hidden) {
+  grid-template-columns: 1fr;
 }
 
 .btn-full {
@@ -446,12 +528,12 @@ body {
 }
 
 .btn:disabled {
-  opacity: 0.55;
+  opacity: 0.5;
   cursor: not-allowed;
 }
 
 .workflow-log-box {
-  margin-top: 4px;
+  margin-top: 2px;
   padding: 6px 8px;
   border-radius: 4px;
   font-size: 11px;
@@ -469,51 +551,117 @@ body {
 }
 
 .workflow-log-box.log-error {
-  border-left-color: #ef4444;
+  border-left-color: var(--accent-red);
   color: #fca5a5;
   background-color: rgba(239, 68, 68, 0.1);
 }
 
-.routes-actions {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-/* Calculator Preview Box */
-.calculator-preview {
-  background: linear-gradient(135deg, rgba(254, 44, 85, 0.08), rgba(37, 244, 238, 0.08));
-  border: 1px solid rgba(254, 44, 85, 0.2);
-  border-radius: var(--radius-md);
-  padding: 12px;
-}
-
-.calc-header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  margin-bottom: 4px;
-}
-
-.calc-badge {
-  background: var(--accent-pink);
-  color: white;
-  font-size: 9px;
-  font-weight: 700;
-  padding: 1px 5px;
-  border-radius: 4px;
-  text-transform: uppercase;
-}
-
-.calc-title {
-  font-size: 12px;
-  font-weight: 700;
-}
-
-.calc-desc {
+/* Progress Panel */
+.progress-summary {
   font-size: 11px;
+  font-weight: 600;
   color: var(--text-secondary);
-  line-height: 1.4;
+}
+
+.progress-bar-track {
+  width: 100%;
+  height: 6px;
+  background: rgba(148, 163, 184, 0.15);
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.progress-bar-fill {
+  height: 100%;
+  background: linear-gradient(90deg, var(--accent-pink), var(--accent-cyan));
+  border-radius: 999px;
+  transition: width 0.25s ease;
+}
+
+.progress-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.progress-shop-group {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.2);
+  border: 1px solid rgba(148, 163, 184, 0.12);
+}
+
+.progress-shop-title {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-primary);
+  display: flex;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.progress-shop-id {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  color: var(--text-muted);
+  font-weight: 500;
+}
+
+.progress-task-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 11px;
+  padding: 2px 0;
+}
+
+.progress-task-label {
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.task-pill {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 4px;
+  max-width: 210px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pill-queued {
+  color: var(--text-muted);
+  background: rgba(148, 163, 184, 0.1);
+}
+
+.pill-active {
+  color: var(--accent-blue);
+  background: rgba(56, 189, 248, 0.15);
+}
+
+.pill-done {
+  color: var(--accent-green);
+  background: rgba(34, 197, 94, 0.15);
+}
+
+.pill-empty {
+  color: var(--text-secondary);
+  background: rgba(148, 163, 184, 0.15);
+}
+
+.pill-failed {
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.18);
 }
 
 /* Footer & Buttons */
@@ -521,7 +669,7 @@ body {
   display: flex;
   justify-content: space-between;
   align-items: center;
-  padding-top: 12px;
+  padding-top: 10px;
   border-top: 1px solid var(--border-color);
 }
 
@@ -545,7 +693,7 @@ body {
   justify-content: center;
 }
 
-.btn-primary:hover {
+.btn-primary:hover:not(:disabled) {
   background-color: #e11d48;
 }
 
@@ -555,8 +703,28 @@ body {
   color: var(--text-primary);
 }
 
-.btn-secondary:hover {
+.btn-secondary:hover:not(:disabled) {
   background-color: var(--bg-card-hover);
+}
+
+.btn-danger {
+  background-color: rgba(239, 68, 68, 0.15);
+  border-color: rgba(239, 68, 68, 0.4);
+  color: #fca5a5;
+}
+
+.btn-danger:hover:not(:disabled) {
+  background-color: rgba(239, 68, 68, 0.25);
+}
+
+.btn-warning {
+  background-color: rgba(234, 179, 8, 0.15);
+  border-color: rgba(234, 179, 8, 0.4);
+  color: var(--accent-yellow);
+}
+
+.btn-warning:hover:not(:disabled) {
+  background-color: rgba(234, 179, 8, 0.25);
 }
 
 .btn-ghost {
@@ -565,7 +733,7 @@ body {
 }
 
 .btn-ghost:hover {
-  color: #ef4444;
+  color: var(--accent-red);
 }
 
 .hidden {

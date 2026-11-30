@@ -1,36 +1,7 @@
-const BG_VERSION = '2.2.9';
+importScripts('export_engine.js');
 
-// --- API Recorder storage (Phase 0) ---
-const API_RECORD_LIMIT = 400;
-let pendingApiRecords = [];
-let apiRecordFlushTimer = null;
+const BG_VERSION = '3.0.1';
 
-function flushApiRecords() {
-  apiRecordFlushTimer = null;
-  if (pendingApiRecords.length === 0) return;
-  const batch = pendingApiRecords;
-  pendingApiRecords = [];
-  chrome.storage.local.get(['ttk_api_records'], (res) => {
-    const merged = (res.ttk_api_records || []).concat(batch).slice(-API_RECORD_LIMIT);
-    chrome.storage.local.set({ ttk_api_records: merged });
-  });
-}
-
-function queueApiRecord(entry) {
-  pendingApiRecords.push(entry);
-  if (!apiRecordFlushTimer) {
-    apiRecordFlushTimer = setTimeout(flushApiRecords, 400);
-  }
-}
-
-const REPORT_PREFIX_MAP = {
-  live_linked: '1_LIVE_Linked',
-  live_affiliate: '2_LIVE_Affiliate',
-  video_linked: '3_Video_Linked',
-  video_affiliate: '4_Video_Affiliate'
-};
-
-const EXPECTED_DOWNLOAD_TTL_MS = 60000;
 const TIKTOK_DOMAIN_KEYWORDS = [
   'tiktok',
   'tokopedia',
@@ -45,13 +16,11 @@ const TIKTOK_FILENAME_PATTERNS = ['live analysis', 'video performance'];
 
 let cachedSellerPayload = null;
 let cachedPeriodConfig = null;
-let cachedExpectedDownload = null;
 let cachedSheetClientMap = null;
 let cachedSheetMapUpdatedAt = 0;
 let cachedGoogleAccessToken = null;
 let cachedGoogleTokenExpiresAt = 0;
 let inflightSheetMapPromise = null;
-let cacheHydrated = false;
 let hydratePromise = null;
 
 const SHEET_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -333,8 +302,8 @@ async function resolveClientForSellerId(sellerId, forceRefresh = false) {
     }
     return { ok: true, client: 'Unmapped', unmapped: true };
   } catch (err) {
-    console.warn('[TikTok Extension] Client lookup failed:', new Error('Sheet lookup error', { cause: err }));
-    return { ok: false, client: 'Unmapped', unmapped: true, error: err.message || String(err) };
+    console.warn('[TikTok Extension] Client lookup failed:', err?.message || err);
+    return { ok: false, client: 'Unmapped', unmapped: true, error: err?.message || String(err) };
   }
 }
 
@@ -342,21 +311,19 @@ function hydrateCaches() {
   if (hydratePromise) return hydratePromise;
   hydratePromise = new Promise((resolve) => {
     chrome.storage.local.get(
-      [
-        'ttk_seller_payload',
-        'ttk_period_config',
-        'ttk_expected_download',
-        'ttk_sheet_client_cache'
-      ],
+      ['ttk_seller_payload', 'ttk_period_config', 'ttk_sheet_client_cache', 'ttk_export_job'],
       (res) => {
         if (res.ttk_seller_payload) cachedSellerPayload = res.ttk_seller_payload;
         if (res.ttk_period_config) cachedPeriodConfig = res.ttk_period_config;
-        if (res.ttk_expected_download) cachedExpectedDownload = res.ttk_expected_download;
         if (res.ttk_sheet_client_cache?.map) {
           cachedSheetClientMap = res.ttk_sheet_client_cache.map;
           cachedSheetMapUpdatedAt = res.ttk_sheet_client_cache.updatedAt || 0;
         }
-        cacheHydrated = true;
+        // Clear stale running flag if service worker restarted mid-job
+        if (res.ttk_export_job?.running && !self.TTKExportEngine.getJobState()?.running) {
+          const stale = { ...res.ttk_export_job, running: false };
+          chrome.storage.local.set({ ttk_export_job: stale });
+        }
         resolve();
       }
     );
@@ -374,14 +341,17 @@ chrome.storage.onChanged.addListener((changes, namespace) => {
   if (changes.ttk_period_config) {
     cachedPeriodConfig = changes.ttk_period_config.newValue || null;
   }
-  if (changes.ttk_expected_download) {
-    cachedExpectedDownload = changes.ttk_expected_download.newValue || null;
-  }
 });
 
 chrome.runtime.onInstalled.addListener(() => {
   console.log(`[TikTok Extension] Extension installed/reloaded (v${BG_VERSION}).`);
-  chrome.storage.local.set({ ttk_workflow_running: false });
+  chrome.storage.local.remove([
+    'ttk_workflow_running',
+    'ttk_workflow_log',
+    'ttk_expected_download',
+    'ttk_record_mode',
+    'ttk_api_records'
+  ]);
   hydrateCaches();
 });
 
@@ -401,366 +371,71 @@ function getTodayLocalDateStr() {
   return `${yyyy}-${mm}-${dd}`;
 }
 
-function isRecentExpectedDownload() {
-  return Boolean(
-    cachedExpectedDownload &&
-      typeof cachedExpectedDownload.timestamp === 'number' &&
-      Date.now() - cachedExpectedDownload.timestamp <= EXPECTED_DOWNLOAD_TTL_MS
-  );
-}
-
-function isTikTokReportDownload(downloadItem) {
-  if (isRecentExpectedDownload()) {
-    return true;
-  }
+function isTikTokManualDownload(downloadItem) {
   const filenameLower = (downloadItem.filename || '').toLowerCase();
   if (TIKTOK_FILENAME_PATTERNS.some((pat) => filenameLower.includes(pat))) {
     return true;
   }
-
   const haystack = [
     downloadItem.url || '',
     downloadItem.finalUrl || '',
-    downloadItem.referrer || '',
-    downloadItem.filename || ''
+    downloadItem.referrer || ''
   ]
     .join(' ')
     .toLowerCase();
-
   return TIKTOK_DOMAIN_KEYWORDS.some((kw) => haystack.includes(kw));
 }
 
-function getSellerAndPeriodFolder() {
-  const activeShop = cachedSellerPayload?.active_shop || cachedSellerPayload?.shops?.[0];
-  const rawSellerId = cachedExpectedDownload?.sellerId || activeShop?.formatted_seller_id;
-  const sellerId = sanitizeFilenamePart(rawSellerId, 'UNKNOWN_SELLER');
-
-  const recentExpected = isRecentExpectedDownload();
-  const periodCfg = (recentExpected ? cachedExpectedDownload?.periodConfig : null) || cachedPeriodConfig;
-  const isMonthMode = periodCfg?.mode === 'month';
-  const modeFolder = isMonthMode ? 'Monthly' : 'Daily';
-  const rawPeriod = periodCfg
-    ? isMonthMode
-      ? periodCfg.month
-      : periodCfg.date
-    : '';
-  const periodLabel = sanitizeFilenamePart(rawPeriod, getTodayLocalDateStr());
-
-  return { sellerId, modeFolder, periodLabel, recentExpected };
-}
-
-function resolveDownloadSuggestion(downloadItem, suggest) {
-  const itemUrl = String(downloadItem.url || '');
-  if (itemUrl.startsWith('blob:chrome-extension') || itemUrl.startsWith('data:')) {
-    suggest();
-    return;
-  }
-  if (!isTikTokReportDownload(downloadItem)) {
-    suggest();
-    return;
-  }
-
-  const rawBasename = (downloadItem.filename || '').split(/[\\/]/).pop() || '';
-  const dotIdx = rawBasename.lastIndexOf('.');
-  const ext = dotIdx > 0 ? rawBasename.slice(dotIdx) : '.xlsx';
-  const rawStem = dotIdx > 0 ? rawBasename.slice(0, dotIdx) : rawBasename;
-
-  const { sellerId, modeFolder, periodLabel, recentExpected } = getSellerAndPeriodFolder();
-
-  const reportKey = recentExpected ? cachedExpectedDownload?.reportKey : null;
-  const reportPrefix =
-    (reportKey && REPORT_PREFIX_MAP[reportKey]) || sanitizeFilenamePart(rawStem, 'report');
-
-  const relativePath = `CE-Reports/${modeFolder}/${periodLabel}/${sellerId}/${reportPrefix}${ext}`;
-  suggest({ filename: relativePath, conflictAction: 'overwrite' });
-}
-
-// Route TikTok reports through the Downloads/CE-Reports junction into repo Reports/
-// Must call suggest() synchronously in MV3 service workers so Chromium applies the override reliably.
+// Deterministic routing for API-engine downloads + fallback routing for manual TikTok exports
 if (chrome.downloads && chrome.downloads.onDeterminingFilename) {
   chrome.downloads.onDeterminingFilename.addListener((downloadItem, suggest) => {
-    resolveDownloadSuggestion(downloadItem, suggest);
-  });
-}
+    // 1) Managed API-engine download -> exact target filename
+    const managedFilename = self.TTKExportEngine.getManagedDownloadFilename(downloadItem);
+    if (managedFilename) {
+      suggest({ filename: managedFilename, conflictAction: 'overwrite' });
+      return;
+    }
 
-let lastChromeDownloadCreatedAt = 0;
-const recentTriggeredDownloadUrls = new Set();
+    const itemUrl = String(downloadItem.url || '');
+    if (itemUrl.startsWith('blob:chrome-extension') || itemUrl.startsWith('data:')) {
+      suggest();
+      return;
+    }
 
-// Notify active Seller Center tabs whenever Chrome starts a download (used for smart Export retry)
-if (chrome.downloads && chrome.downloads.onCreated) {
-  chrome.downloads.onCreated.addListener((downloadItem) => {
-    const now = Date.now();
-    lastChromeDownloadCreatedAt = now;
-    if (downloadItem.url) {
-      recentTriggeredDownloadUrls.add(downloadItem.url);
+    // 2) Fallback: manual download from TikTok Seller Center
+    if (!isTikTokManualDownload(downloadItem)) {
+      suggest();
+      return;
     }
-    if (downloadItem.finalUrl) {
-      recentTriggeredDownloadUrls.add(downloadItem.finalUrl);
-    }
-    // Also log download URLs when API Recorder is ON (Phase 0 discovery)
-    const dlUrl = String(downloadItem.url || '');
-    if (dlUrl && !dlUrl.startsWith('blob:chrome-extension') && !dlUrl.startsWith('data:')) {
-      chrome.storage.local.get(['ttk_record_mode'], (res) => {
-        if (res?.ttk_record_mode) {
-          queueApiRecord({
-            via: 'chrome.downloads',
-            ts: now,
-            method: 'GET',
-            url: dlUrl,
-            finalUrl: downloadItem.finalUrl || '',
-            referrer: downloadItem.referrer || '',
-            filename: downloadItem.filename || '',
-            mime: downloadItem.mime || ''
-          });
-        }
-      });
-    }
-    chrome.tabs.query(
-      {
-        url: [
-          'https://*.tiktok.com/*',
-          'https://*.tiktokglobalshop.com/*',
-          'https://*.tokopedia.com/*'
-        ]
-      },
-      (tabs) => {
-      for (const tab of tabs) {
-        if (tab.id) {
-          chrome.tabs.sendMessage(
-            tab.id,
-            {
-              action: 'DOWNLOAD_DETECTED',
-              timestamp: now,
-              filename: downloadItem.filename || '',
-              url: downloadItem.url || ''
-            },
-            () => {
-              if (chrome.runtime.lastError) {
-                // Ignore tabs without content script ready
-              }
-            }
-          );
-        }
-      }
+
+    const rawBasename = (downloadItem.filename || '').split(/[\\/]/).pop() || '';
+    const dotIdx = rawBasename.lastIndexOf('.');
+    const ext = dotIdx > 0 ? rawBasename.slice(dotIdx) : '.xlsx';
+    const rawStem = dotIdx > 0 ? rawBasename.slice(0, dotIdx) : rawBasename;
+
+    const activeShop = cachedSellerPayload?.active_shop || cachedSellerPayload?.shops?.[0];
+    const sellerId = sanitizeFilenamePart(activeShop?.formatted_seller_id, 'UNKNOWN_SELLER');
+    const isMonthMode = cachedPeriodConfig?.mode === 'month';
+    const modeFolder = isMonthMode ? 'Monthly' : 'Daily';
+    const rawPeriod = cachedPeriodConfig
+      ? isMonthMode
+        ? cachedPeriodConfig.month
+        : cachedPeriodConfig.date
+      : '';
+    const periodLabel = sanitizeFilenamePart(rawPeriod, getTodayLocalDateStr());
+    const reportPrefix = sanitizeFilenamePart(rawStem, 'report');
+
+    suggest({
+      filename: `CE-Reports/${modeFolder}/${periodLabel}/${sellerId}/${reportPrefix}${ext}`,
+      conflictAction: 'overwrite'
     });
   });
 }
 
-function sleep(ms) {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-function saveWorkflowLog(text, status = 'info') {
-  chrome.storage.local.set({
-    ttk_workflow_log: {
-      text,
-      status,
-      isError: status === 'error',
-      isSuccess: status === 'success',
-      timestamp: Date.now()
-    }
+if (chrome.downloads && chrome.downloads.onChanged) {
+  chrome.downloads.onChanged.addListener((delta) => {
+    self.TTKExportEngine.handleDownloadChanged(delta);
   });
-}
-
-function updateReportChecklistStorage(reportKey, status, message = '') {
-  chrome.storage.local.get(['ttk_report_statuses'], (res) => {
-    const statuses = res.ttk_report_statuses || {};
-    statuses[reportKey] = {
-      status,
-      message,
-      updatedAt: Date.now()
-    };
-    chrome.storage.local.set({ ttk_report_statuses: statuses });
-  });
-}
-
-function waitForTabComplete(tabId, timeoutMs = 25000) {
-  return new Promise((resolve) => {
-    const start = Date.now();
-
-    function checkTab() {
-      chrome.tabs.get(tabId, (tab) => {
-        if (chrome.runtime.lastError || !tab) {
-          resolve(false);
-          return;
-        }
-        if (tab.status === 'complete') {
-          resolve(true);
-          return;
-        }
-        if (Date.now() - start >= timeoutMs) {
-          resolve(false);
-          return;
-        }
-        setTimeout(checkTab, 400);
-      });
-    }
-
-    checkTab();
-  });
-}
-
-/**
- * Ensures content.js is injected into the tab (even if the user didn't manually refresh the tab after reloading the extension)
- * and sends a message to content.js.
- */
-async function sendMessageWithAutoInject(tabId, payload) {
-  return new Promise((resolve) => {
-    chrome.tabs.sendMessage(tabId, payload, async (response) => {
-      if (chrome.runtime.lastError) {
-        // Content script not loaded yet -> inject content.js dynamically and retry
-        try {
-          if (chrome.scripting) {
-            await chrome.scripting.executeScript({
-              target: { tabId },
-              files: ['src/content/content.js']
-            });
-            await sleep(300);
-            chrome.tabs.sendMessage(tabId, payload, (retryResponse) => {
-              if (chrome.runtime.lastError) {
-                resolve({ ok: false, error: chrome.runtime.lastError.message });
-              } else {
-                resolve(retryResponse || { ok: false, error: 'Empty response after script injection' });
-              }
-            });
-            return;
-          }
-        } catch (injectErr) {
-          resolve({ ok: false, error: injectErr.message || String(injectErr) });
-          return;
-        }
-        resolve({ ok: false, error: chrome.runtime.lastError.message });
-      } else {
-        resolve(response || { ok: false, error: 'No response from content script' });
-      }
-    });
-  });
-}
-
-async function waitAndRunPageWorkflow(tabId, periodConfig, sellerId = null) {
-  await sleep(1500);
-  await waitForTabComplete(tabId, 25000);
-  // Give React + Arco time to render #page-title-datepicker and table
-  await sleep(3500);
-
-  return sendMessageWithAutoInject(tabId, {
-    action: 'RUN_PAGE_WORKFLOW',
-    periodConfig,
-    sellerId
-  });
-}
-
-async function navigateAndRunPageWorkflow(tabId, targetUrl, periodConfig, sellerId = null) {
-  await chrome.tabs.update(tabId, { url: targetUrl });
-  return waitAndRunPageWorkflow(tabId, periodConfig, sellerId);
-}
-
-const EXPORT_SCOPE_LABELS = {
-  all: 'All 4 Reports',
-  live: 'LIVE Reports',
-  video: 'Video Reports'
-};
-
-async function runBackgroundExportWorkflow(
-  sourceTabId,
-  reportUrls,
-  periodConfig,
-  scope = 'all',
-  explicitSellerId = null
-) {
-  const normalizedScope = scope === 'live' || scope === 'video' ? scope : 'all';
-
-  await hydrateCaches();
-  const activeShop = cachedSellerPayload?.active_shop || cachedSellerPayload?.shops?.[0];
-  const lockedSellerId = explicitSellerId || activeShop?.formatted_seller_id || null;
-
-  await chrome.storage.local.remove(['ttk_workflow_log']);
-  await chrome.storage.local.set({ ttk_workflow_running: normalizedScope });
-
-  let workerTabId = null;
-
-  try {
-    let windowId;
-    if (sourceTabId) {
-      try {
-        const sourceTab = await chrome.tabs.get(sourceTabId);
-        windowId = sourceTab?.windowId;
-      } catch {
-        windowId = undefined;
-      }
-    }
-
-    const initialUrl =
-      normalizedScope === 'video' ? reportUrls.video_details : reportUrls.live_details;
-
-    const createOpts = {
-      url: initialUrl,
-      active: false,
-      pinned: true
-    };
-    if (typeof windowId === 'number') {
-      createOpts.windowId = windowId;
-    }
-
-    const workerTab = await chrome.tabs.create(createOpts);
-    workerTabId = workerTab?.id || null;
-    if (!workerTabId) {
-      throw new Error('Failed to create background worker tab');
-    }
-
-    let liveRes = null;
-    let videoRes = null;
-
-    if (normalizedScope === 'live') {
-      saveWorkflowLog('⏳ Exporting LIVE Reports in background tab...', 'info');
-      liveRes = await waitAndRunPageWorkflow(workerTabId, periodConfig, lockedSellerId);
-      if (liveRes && !liveRes.ok) {
-        throw new Error(liveRes.error || 'LIVE export failed');
-      }
-      await sleep(2500);
-    } else if (normalizedScope === 'video') {
-      saveWorkflowLog('⏳ Exporting Video Reports in background tab...', 'info');
-      videoRes = await waitAndRunPageWorkflow(workerTabId, periodConfig, lockedSellerId);
-      if (videoRes && !videoRes.ok) {
-        throw new Error(videoRes.error || 'Video export failed');
-      }
-      await sleep(3000);
-    } else {
-      saveWorkflowLog('⏳ Exporting LIVE Reports in background tab...', 'info');
-      liveRes = await waitAndRunPageWorkflow(workerTabId, periodConfig, lockedSellerId);
-      if (liveRes && !liveRes.ok) {
-        throw new Error(liveRes.error || 'LIVE export failed');
-      }
-      await sleep(1500);
-      saveWorkflowLog('⏳ Exporting Video Reports in background tab...', 'info');
-      videoRes = await navigateAndRunPageWorkflow(
-        workerTabId,
-        reportUrls.video_details,
-        periodConfig,
-        lockedSellerId
-      );
-      if (videoRes && !videoRes.ok) {
-        throw new Error(videoRes.error || 'Video export failed');
-      }
-      await sleep(3000);
-    }
-
-    const label = EXPORT_SCOPE_LABELS[normalizedScope];
-    saveWorkflowLog(`✓ Completed: ${label} exported!`, 'success');
-    return { ok: true, scope: normalizedScope, liveRes, videoRes };
-  } catch (err) {
-    saveWorkflowLog(err.message || String(err), 'error');
-    return { ok: false, error: err.message || String(err) };
-  } finally {
-    if (workerTabId) {
-      try {
-        await chrome.tabs.remove(workerTabId);
-      } catch {
-        // Tab may already be closed
-      }
-    }
-    await chrome.storage.local.set({ ttk_workflow_running: false });
-  }
 }
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
@@ -772,10 +447,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     const activeShop = payload.active_shop || payload.shops[0];
-    if (activeShop?.formatted_seller_id && cachedSheetClientMap) {
-      const matched = cachedSheetClientMap[activeShop.formatted_seller_id.toUpperCase()];
-      if (matched) {
-        activeShop.resolved_client = matched;
+    if (cachedSheetClientMap) {
+      for (const shop of payload.shops) {
+        const matched = cachedSheetClientMap[String(shop.formatted_seller_id || '').toUpperCase()];
+        if (matched) shop.resolved_client = matched;
+      }
+      if (activeShop?.formatted_seller_id) {
+        const matched = cachedSheetClientMap[activeShop.formatted_seller_id.toUpperCase()];
+        if (matched) activeShop.resolved_client = matched;
       }
     }
 
@@ -795,26 +474,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
-  if (message.action === 'APPEND_API_RECORD') {
-    if (message.entry) {
-      queueApiRecord(message.entry);
-    }
-    sendResponse({ ok: true });
-    return false;
-  }
-
-  if (message.action === 'CLEAR_API_RECORDS') {
-    pendingApiRecords = [];
-    chrome.storage.local.set({ ttk_api_records: [] }, () => {
-      sendResponse({ ok: true });
-    });
-    return true;
-  }
-
   if (message.action === 'RESOLVE_SELLER_CLIENT') {
     resolveClientForSellerId(message.sellerId, Boolean(message.forceRefresh)).then((res) => {
       sendResponse(res);
     });
+    return true;
+  }
+
+  if (message.action === 'GET_SHEET_CLIENT_MAP') {
+    getSheetClientMap(Boolean(message.forceRefresh))
+      .then((map) => sendResponse({ ok: true, map: map || {} }))
+      .catch((err) => sendResponse({ ok: false, map: {}, error: err?.message || String(err) }));
     return true;
   }
 
@@ -828,22 +498,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     (async () => {
       try {
-        // Ensure content.js & injected.js are loaded on tabs that were already open before extension load/reload
+        // Ensure content.js & injected.js are loaded on tabs opened before extension reload
         await chrome.scripting
-          .executeScript({
-            target: { tabId },
-            files: ['src/content/content.js']
-          })
+          .executeScript({ target: { tabId }, files: ['src/content/content.js'] })
           .catch(() => {});
         await chrome.scripting
-          .executeScript({
-            target: { tabId },
-            world: 'MAIN',
-            files: ['src/content/injected.js']
-          })
+          .executeScript({ target: { tabId }, world: 'MAIN', files: ['src/content/injected.js'] })
           .catch(() => {});
 
-        // Execute live seller fetch directly in the tab's MAIN world
         const results = await chrome.scripting.executeScript({
           target: { tabId },
           world: 'MAIN',
@@ -896,7 +558,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
               if (!sellersData || typeof sellersData !== 'object') return null;
 
               const parsedShops = [];
-              const origin = window.location.origin;
               for (const [sellerKey, sellerInfo] of Object.entries(sellersData)) {
                 if (!sellerInfo || typeof sellerInfo !== 'object') continue;
                 const globalSeller = sellerInfo.global_seller || {};
@@ -912,10 +573,6 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                   operation_mode: sellerInfo.operation_mode || '',
                   status: globalSeller.status ?? null,
                   seller_type: globalSeller.seller_type ?? null,
-                  report_urls: {
-                    live_details: `${origin}/compass/live-analysis/live-details?shop_region=${encodeURIComponent(country)}`,
-                    video_details: `${origin}/compass/video-analytics/video-details?platform_data_source=shop&shop_region=${encodeURIComponent(country)}`
-                  },
                   raw_seller_info: sellerInfo
                 });
               }
@@ -970,13 +627,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
             if (!payload) {
               try {
-                const reqUrl = `${window.location.origin}${endpoint}?locale=en&language=en&_t=${Date.now()}`;
-                const res = await fetch(reqUrl, {
+                const region = detectRegion(window.location.href);
+                const reqUrl = `${window.location.origin}${endpoint}?locale=en&language=en&aid=4068&app_name=i18n_ecom_shop&device_platform=web`;
+                const headers = { 'Content-Type': 'application/json' };
+                if (region) headers['X-Tt-Oec-Region'] = region;
+                const res = await window.fetch(reqUrl, {
+                  method: 'POST',
                   credentials: 'include',
-                  cache: 'no-store'
+                  cache: 'no-store',
+                  headers,
+                  body: '{}'
                 });
-                const json = await res.json();
-                payload = buildPayload(json, reqUrl);
+                if (res.ok) {
+                  const json = await res.json();
+                  payload = buildPayload(json, reqUrl);
+                }
               } catch {
                 // fallback to cached window payload if available
               }
@@ -1006,10 +671,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         }
 
         const activeShop = payload.active_shop || payload.shops[0];
-        if (activeShop?.formatted_seller_id && cachedSheetClientMap) {
-          const matched = cachedSheetClientMap[activeShop.formatted_seller_id.toUpperCase()];
-          if (matched) {
-            activeShop.resolved_client = matched;
+        if (cachedSheetClientMap) {
+          for (const shop of payload.shops) {
+            const matched = cachedSheetClientMap[String(shop.formatted_seller_id || '').toUpperCase()];
+            if (matched) shop.resolved_client = matched;
+          }
+          if (activeShop?.formatted_seller_id) {
+            const matched = cachedSheetClientMap[activeShop.formatted_seller_id.toUpperCase()];
+            if (matched) activeShop.resolved_client = matched;
           }
         }
 
@@ -1042,93 +711,45 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
-  if (message.action === 'SET_EXPECTED_DOWNLOAD') {
-    cachedExpectedDownload = {
-      sellerId: message.sellerId || null,
-      reportKey: message.reportKey || null,
-      periodConfig: message.periodConfig || null,
-      timestamp: message.timestamp || Date.now()
-    };
-    if (message.periodConfig) {
-      cachedPeriodConfig = message.periodConfig;
-    }
-    chrome.storage.local.set({ ttk_expected_download: cachedExpectedDownload });
-    sendResponse({ ok: true, routedFolder: 'CE-Reports' });
+  if (message.action === 'START_API_EXPORT') {
+    self.TTKExportEngine.startBatchExport({
+      tabId: message.tabId || null,
+      shops: message.shops || [],
+      periodConfig: message.periodConfig || cachedPeriodConfig,
+      scope: message.scope || 'all'
+    }).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (message.action === 'RETRY_FAILED_EXPORT') {
+    self.TTKExportEngine.retryFailedExport({
+      tabId: message.tabId || null
+    }).then((res) => sendResponse(res));
+    return true;
+  }
+
+  if (message.action === 'STOP_API_EXPORT') {
+    sendResponse(self.TTKExportEngine.stopExport());
     return false;
   }
 
-  if (message.action === 'UPDATE_REPORT_STATUS') {
-    updateReportChecklistStorage(message.reportKey, message.status, message.message);
-    sendResponse({ ok: true });
-    return true;
-  }
-
-  if (message.action === 'WORKFLOW_LOG') {
-    saveWorkflowLog(message.text, message.isError ? 'error' : 'info');
-    sendResponse({ ok: true });
-    return true;
-  }
-
-  if (message.action === 'RUN_CURRENT_TAB_WORKFLOW') {
-    const { tabId, periodConfig } = message;
-    sendMessageWithAutoInject(tabId, {
-      action: 'RUN_PAGE_WORKFLOW',
-      periodConfig
-    }).then((res) => {
-      sendResponse(res);
-    });
-    return true;
-  }
-
-  if (message.action === 'START_EXPORT_WORKFLOW' || message.action === 'START_FULL_WORKFLOW') {
-    const { tabId, reportUrls, periodConfig, scope, sellerId } = message;
-    runBackgroundExportWorkflow(tabId, reportUrls, periodConfig, scope || 'all', sellerId || null);
-    sendResponse({ ok: true, started: true, version: BG_VERSION });
-    return false;
-  }
-
-  if (message.action === 'FALLBACK_DIRECT_DOWNLOAD') {
-    const targetUrl = String(message.url || '').trim();
-    if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) {
-      sendResponse({ ok: false });
+  if (message.action === 'GET_EXPORT_JOB') {
+    const live = self.TTKExportEngine.getJobState();
+    if (live) {
+      sendResponse({ ok: true, job: live });
       return false;
     }
-    setTimeout(() => {
-      const recentlyStarted =
-        recentTriggeredDownloadUrls.has(targetUrl) ||
-        Date.now() - lastChromeDownloadCreatedAt < 900;
-      if (!recentlyStarted && chrome.downloads && chrome.downloads.download) {
-        recentTriggeredDownloadUrls.add(targetUrl);
-        chrome.downloads.download({ url: targetUrl, saveAs: false }, () => {
-          void chrome.runtime.lastError;
-        });
-      }
-    }, 550);
-    sendResponse({ ok: true });
-    return false;
-  }
-
-  if (message.action === 'BACKGROUND_SLEEP') {
-    const ms = Math.max(0, Math.min(Number(message.ms) || 0, 30000));
-    setTimeout(() => {
-      sendResponse({ ok: true });
-    }, ms);
+    chrome.storage.local.get(['ttk_export_job'], (res) => {
+      sendResponse({ ok: true, job: res.ttk_export_job || null });
+    });
     return true;
   }
 
   if (message.action === 'CLEAR_SELLER_DATA') {
     cachedSellerPayload = null;
-    cachedExpectedDownload = null;
+    self.TTKExportEngine.clearJobState();
     chrome.storage.local.remove(
-      [
-        'ttk_seller_payload',
-        'ttk_last_updated',
-        'ttk_report_statuses',
-        'ttk_workflow_running',
-        'ttk_workflow_log',
-        'ttk_expected_download',
-        'ttk_captured_apis'
-      ],
+      ['ttk_seller_payload', 'ttk_last_updated', 'ttk_export_job'],
       () => {
         chrome.action.setBadgeText({ text: '' });
         sendResponse({ success: true });

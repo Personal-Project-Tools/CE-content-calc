@@ -1,9 +1,10 @@
 /**
- * Popup Script for TikTok Shop Calculator & Seller ID Extension
- * Implements Modern Web Guidance standards for accessible copy buttons and UI state.
+ * Popup Script for TikTok Shop Calculator & Seller ID Extension (v3.0.0)
+ * Supports multi-shop batch selection, direct API export engine, live progress,
+ * stop control, and retry failed reports.
  */
 
-// --- Modern Web Guidance: Accessible Copy Button Implementation ---
+// --- Accessible Copy Button ---
 const timers = new WeakMap();
 let lastReportMessage = '';
 
@@ -20,7 +21,7 @@ function legacyCopy(text) {
   }
 }
 
-async function copy(button, target, command = '--copy') {
+async function copy(button, target) {
   if (!target) return;
   const text = target.matches('input, textarea') ? target.value : target.innerText.trim();
   if (!text) return;
@@ -29,16 +30,12 @@ async function copy(button, target, command = '--copy') {
     await navigator.clipboard.writeText(text);
     report(button, true);
   } catch {
-    if (legacyCopy(text)) {
-      report(button, true);
-    } else {
-      report(button, false);
-    }
+    report(button, legacyCopy(text));
   }
 }
 
 function report(button, ok) {
-  const tip = button.nextElementSibling; // the role="status" bubble
+  const tip = button.nextElementSibling;
   if (!tip) return;
 
   clearTimeout(timers.get(button));
@@ -46,14 +43,11 @@ function report(button, ok) {
   button.removeAttribute('data-failed');
 
   let message = ok ? 'Copied!' : 'Copy failed';
-  // Accessibility fix for VoiceOver repeated announcement
-  if (message === lastReportMessage) {
-    message += '\u00A0';
-  }
+  if (message === lastReportMessage) message += '\u00A0';
   lastReportMessage = message;
 
   tip.textContent = '';
-  void button.offsetWidth; // trigger reflow to restart CSS animation
+  void button.offsetWidth;
 
   button.setAttribute(ok ? 'data-copied' : 'data-failed', '');
   requestAnimationFrame(() => {
@@ -70,32 +64,30 @@ function report(button, ok) {
   );
 }
 
-// 1. Invoker Commands handler (capture phase on document)
 document.addEventListener(
   'command',
   (event) => {
     if (event.command && event.command.startsWith('--copy')) {
-      copy(event.source, event.target, event.command);
+      copy(event.source, event.target);
     }
   },
   true
 );
 
-// 2. Progressive enhancement fallback for browsers without CommandEvent
 if (!('CommandEvent' in window)) {
   document.addEventListener('click', (event) => {
     const button = event.target.closest('button[command^="--copy"]');
     if (!button) return;
     const target = document.getElementById(button.getAttribute('commandfor'));
-    if (target) {
-      copy(button, target, button.getAttribute('command'));
-    }
+    if (target) copy(button, target);
   });
 }
 
-// --- Chrome Extension UI State & Data Management ---
+// --- Extension Popup State & Logic ---
 
 document.addEventListener('DOMContentLoaded', () => {
+  const EXPECTED_BG_VERSION = '3.0.1';
+
   const statusBadge = document.getElementById('connection-status');
   const statusText = document.getElementById('status-text');
   const emptyState = document.getElementById('empty-state');
@@ -104,6 +96,13 @@ document.addEventListener('DOMContentLoaded', () => {
   const shopClient = document.getElementById('shop-client');
   const formattedSellerId = document.getElementById('formatted-seller-id');
   const regionParamBadge = document.getElementById('region-param-badge');
+
+  const multiShopPanel = document.getElementById('multi-shop-panel');
+  const shopSelectionCount = document.getElementById('shop-selection-count');
+  const shopListEl = document.getElementById('shop-list');
+  const btnSelectActive = document.getElementById('btn-select-active');
+  const btnSelectCurrent = document.getElementById('btn-select-current');
+  const btnSelectAll = document.getElementById('btn-select-all');
 
   const modeBtnDay = document.getElementById('mode-btn-day');
   const modeBtnMonth = document.getElementById('mode-btn-month');
@@ -115,22 +114,49 @@ document.addEventListener('DOMContentLoaded', () => {
   const btnExportAll = document.getElementById('btn-export-all');
   const btnExportLive = document.getElementById('btn-export-live');
   const btnExportVideo = document.getElementById('btn-export-video');
+  const jobControlRow = document.getElementById('job-control-row');
+  const btnStopExport = document.getElementById('btn-stop-export');
+  const btnRetryFailed = document.getElementById('btn-retry-failed');
   const workflowLogBox = document.getElementById('workflow-log-box');
 
-  let currentReportUrls = null;
-  let currentPeriodMode = 'day'; // 'day' | 'month'
+  const progressCard = document.getElementById('progress-card');
+  const progressSummary = document.getElementById('progress-summary');
+  const progressBarFill = document.getElementById('progress-bar-fill');
+  const progressList = document.getElementById('progress-list');
 
-  function renderWorkflowLog(logObj) {
+  const btnRefresh = document.getElementById('btn-refresh');
+  const btnClear = document.getElementById('btn-clear');
+  const btnOpenSeller = document.getElementById('btn-open-seller');
+
+  let currentPayload = null;
+  let sheetClientMap = {};
+  let selectedShopIds = new Set();
+  let currentPeriodMode = 'day';
+  let currentJob = null;
+
+  function renderLog(text, type = 'info') {
     if (!workflowLogBox) return;
-    if (!logObj || !logObj.text) {
+    if (!text) {
       workflowLogBox.classList.add('hidden');
       workflowLogBox.classList.remove('log-error', 'log-success');
       return;
     }
     workflowLogBox.classList.remove('hidden');
-    workflowLogBox.classList.toggle('log-error', Boolean(logObj.isError));
-    workflowLogBox.classList.toggle('log-success', Boolean(logObj.isSuccess));
-    workflowLogBox.textContent = logObj.text;
+    workflowLogBox.classList.toggle('log-error', type === 'error');
+    workflowLogBox.classList.toggle('log-success', type === 'success');
+    workflowLogBox.textContent = text;
+  }
+
+  function getDefaultYesterdayStr() {
+    const d = new Date();
+    d.setDate(d.getDate() - 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  }
+
+  function getDefaultPreviousMonthStr() {
+    const d = new Date();
+    d.setMonth(d.getMonth() - 1);
+    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   }
 
   function getPeriodConfigFromInputs() {
@@ -141,149 +167,34 @@ document.addEventListener('DOMContentLoaded', () => {
     };
   }
 
-  function renderExportButtonsState(runningScope = false) {
-    const isRunning = Boolean(runningScope);
-    const activeScope = typeof runningScope === 'string' ? runningScope : null;
-
-    if (btnExportAll) {
-      btnExportAll.disabled = isRunning;
-      btnExportAll.textContent =
-        isRunning && activeScope === 'all'
-          ? '⏳ Exporting All 4 Reports...'
-          : '▶ Auto Export All 4 Reports';
-    }
-    if (btnExportLive) {
-      btnExportLive.disabled = isRunning;
-      btnExportLive.textContent =
-        isRunning && activeScope === 'live' ? '⏳ Exporting LIVE...' : 'Export LIVE Reports';
-    }
-    if (btnExportVideo) {
-      btnExportVideo.disabled = isRunning;
-      btnExportVideo.textContent =
-        isRunning && activeScope === 'video' ? '⏳ Exporting Video...' : 'Export Video Reports';
-    }
-  }
-
-  function loadWorkflowState() {
-    chrome.storage.local.get(['ttk_workflow_running', 'ttk_workflow_log'], (res) => {
-      renderExportButtonsState(res.ttk_workflow_running || false);
-      renderWorkflowLog(res.ttk_workflow_log || null);
-    });
-  }
-
-  function getDefaultYesterdayStr() {
-    const d = new Date();
-    d.setDate(d.getDate() - 1);
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
-    return `${yyyy}-${mm}-${dd}`;
-  }
-
-  function getDefaultPreviousMonthStr() {
-    const d = new Date();
-    d.setMonth(d.getMonth() - 1);
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    return `${yyyy}-${mm}`;
-  }
-
   function applyModeUI(mode) {
     currentPeriodMode = mode === 'month' ? 'month' : 'day';
     const isDay = currentPeriodMode === 'day';
+    modeBtnDay?.classList.toggle('active', isDay);
+    modeBtnDay?.setAttribute('aria-selected', String(isDay));
+    modeBtnMonth?.classList.toggle('active', !isDay);
+    modeBtnMonth?.setAttribute('aria-selected', String(!isDay));
+    fieldDayWrapper?.classList.toggle('hidden', !isDay);
+    fieldMonthWrapper?.classList.toggle('hidden', isDay);
+  }
 
-    if (modeBtnDay && modeBtnMonth) {
-      modeBtnDay.classList.toggle('active', isDay);
-      modeBtnDay.setAttribute('aria-selected', String(isDay));
-      modeBtnMonth.classList.toggle('active', !isDay);
-      modeBtnMonth.setAttribute('aria-selected', String(!isDay));
-    }
-
-    if (fieldDayWrapper && fieldMonthWrapper) {
-      fieldDayWrapper.classList.toggle('hidden', !isDay);
-      fieldMonthWrapper.classList.toggle('hidden', isDay);
-    }
+  function savePeriodConfig() {
+    chrome.storage.local.set({ ttk_period_config: getPeriodConfigFromInputs() });
   }
 
   function loadStoredPeriodConfig() {
     chrome.storage.local.get(['ttk_period_config'], (res) => {
-      const defaultDate = getDefaultYesterdayStr();
-      const defaultMonth = getDefaultPreviousMonthStr();
-      const config = res.ttk_period_config || {
-        mode: 'day',
-        date: defaultDate,
-        month: defaultMonth
-      };
-
-      if (inputSingleDate) inputSingleDate.value = config.date || defaultDate;
-      if (inputTargetMonth) inputTargetMonth.value = config.month || defaultMonth;
-      applyModeUI(config.mode || 'day');
-
+      const defDate = getDefaultYesterdayStr();
+      const defMonth = getDefaultPreviousMonthStr();
+      const cfg = res.ttk_period_config || { mode: 'day', date: defDate, month: defMonth };
+      if (inputSingleDate) inputSingleDate.value = cfg.date || defDate;
+      if (inputTargetMonth) inputTargetMonth.value = cfg.month || defMonth;
+      applyModeUI(cfg.mode || 'day');
       if (!res.ttk_period_config) {
-        chrome.storage.local.set({ ttk_period_config: config });
+        chrome.storage.local.set({ ttk_period_config: cfg });
       }
     });
   }
-
-  function savePeriodConfig() {
-    const config = {
-      mode: currentPeriodMode,
-      date: inputSingleDate?.value || getDefaultYesterdayStr(),
-      month: inputTargetMonth?.value || getDefaultPreviousMonthStr()
-    };
-    chrome.storage.local.set({ ttk_period_config: config });
-  }
-
-  if (modeBtnDay) {
-    modeBtnDay.addEventListener('click', () => {
-      applyModeUI('day');
-      savePeriodConfig();
-    });
-  }
-
-  if (modeBtnMonth) {
-    modeBtnMonth.addEventListener('click', () => {
-      applyModeUI('month');
-      savePeriodConfig();
-    });
-  }
-
-  if (inputSingleDate) inputSingleDate.addEventListener('change', savePeriodConfig);
-  if (inputTargetMonth) inputTargetMonth.addEventListener('change', savePeriodConfig);
-  loadStoredPeriodConfig();
-  loadWorkflowState();
-
-  // Verify background service worker is up-to-date and downloads.onDeterminingFilename is active
-  const EXPECTED_BG_VERSION = '2.2.9';
-  chrome.runtime.sendMessage({ action: 'CHECK_BACKGROUND_READY' }, (res) => {
-    if (chrome.runtime.lastError || !res || !res.ok) {
-      renderWorkflowLog({
-        text: '⚠️ Please click Reload (🔄) on chrome://extensions to activate Reports/ folder routing.',
-        isError: true
-      });
-      return;
-    }
-
-    if (res.version !== EXPECTED_BG_VERSION) {
-      if (localStorage.getItem('ttk_bg_reload_v') !== EXPECTED_BG_VERSION) {
-        localStorage.setItem('ttk_bg_reload_v', EXPECTED_BG_VERSION);
-        chrome.runtime.reload();
-        return;
-      }
-      renderWorkflowLog({
-        text: '⚠️ Background service worker is outdated. Please click Reload (🔄) on chrome://extensions.',
-        isError: true
-      });
-      return;
-    }
-
-    if (!res.hasDownloadsOnDetermining) {
-      renderWorkflowLog({
-        text: '⚠️ Please click Reload (🔄) on chrome://extensions to activate Reports/ folder routing.',
-        isError: true
-      });
-    }
-  });
 
   function isSupportedSellerUrl(rawUrl) {
     if (!rawUrl) return false;
@@ -299,70 +210,270 @@ document.addEventListener('DOMContentLoaded', () => {
     }
   }
 
-  function buildFallbackReportUrls(country, tabUrl) {
-    const region = (country || 'SG').toUpperCase();
-    let origin =
-      region === 'ID'
-        ? 'https://seller-id.tokopedia.com'
-        : `https://seller-${region.toLowerCase()}.tiktok.com`;
-    try {
-      if (tabUrl && (tabUrl.includes('tiktok') || tabUrl.includes('tokopedia'))) {
-        origin = new URL(tabUrl).origin;
-      }
-    } catch {
-      // keep default origin
-    }
-    return {
-      live_details: `${origin}/compass/live-analysis/live-details?shop_region=${encodeURIComponent(region)}`,
-      video_details: `${origin}/compass/video-analytics/video-details?platform_data_source=shop&shop_region=${encodeURIComponent(region)}`
-    };
+  function setClientDisplay(label, isUnmapped = false) {
+    if (!shopClient) return;
+    shopClient.textContent = label || 'Unmapped';
+    shopClient.classList.toggle('is-unmapped', Boolean(isUnmapped));
   }
 
-  const btnRefresh = document.getElementById('btn-refresh');
-  const btnClear = document.getElementById('btn-clear');
-  const btnOpenSeller = document.getElementById('btn-open-seller');
+  function getSelectedShops() {
+    if (!currentPayload?.shops?.length) return [];
+    if (currentPayload.shops.length === 1) {
+      return [currentPayload.shops[0]];
+    }
+    const chosen = currentPayload.shops.filter((s) => selectedShopIds.has(s.formatted_seller_id));
+    if (chosen.length > 0) return chosen;
+    return [currentPayload.active_shop || currentPayload.shops[0]];
+  }
 
-  function requestLiveTabSellerRefresh(tabId, forceNetwork = false, onDone = null) {
-    if (!tabId) {
-      loadStoredData(forceNetwork);
-      if (onDone) onDone();
+  function updateExportButtonLabels() {
+    const isRunning = Boolean(currentJob?.running);
+    const count = getSelectedShops().length;
+    const suffix = count > 1 ? ` (${count} shops)` : '';
+
+    if (btnExportAll) {
+      btnExportAll.disabled = isRunning;
+      btnExportAll.textContent = isRunning
+        ? '⏳ Exporting via API...'
+        : `▶ Export All 4 Reports${suffix}`;
+    }
+    if (btnExportLive) {
+      btnExportLive.disabled = isRunning;
+      btnExportLive.textContent = `Export LIVE${count > 1 ? ` (${count})` : ''}`;
+    }
+    if (btnExportVideo) {
+      btnExportVideo.disabled = isRunning;
+      btnExportVideo.textContent = `Export Video${count > 1 ? ` (${count})` : ''}`;
+    }
+  }
+
+  function renderMultiShopList() {
+    const shops = currentPayload?.shops || [];
+    if (shops.length <= 1) {
+      multiShopPanel?.classList.add('hidden');
+      updateExportButtonLabels();
       return;
     }
+
+    multiShopPanel?.classList.remove('hidden');
+    if (shopSelectionCount) {
+      shopSelectionCount.textContent = `Shops (${selectedShopIds.size}/${shops.length} selected)`;
+    }
+
+    if (!shopListEl) return;
+    shopListEl.textContent = '';
+
+    for (const shop of shops) {
+      const fid = shop.formatted_seller_id;
+      const mappedClient = sheetClientMap[String(fid || '').toUpperCase()] || shop.resolved_client || '';
+      const isMapped = Boolean(mappedClient && mappedClient !== 'Unmapped');
+
+      const label = document.createElement('label');
+      label.className = 'shop-item';
+
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = selectedShopIds.has(fid);
+      cb.addEventListener('change', () => {
+        if (cb.checked) selectedShopIds.add(fid);
+        else selectedShopIds.delete(fid);
+        if (shopSelectionCount) {
+          shopSelectionCount.textContent = `Shops (${selectedShopIds.size}/${shops.length} selected)`;
+        }
+        updateExportButtonLabels();
+      });
+
+      const info = document.createElement('div');
+      info.className = 'shop-item-info';
+
+      const nameEl = document.createElement('span');
+      nameEl.className = 'shop-item-name';
+      nameEl.textContent = isMapped ? mappedClient : shop.seller_name || fid;
+
+      const idEl = document.createElement('span');
+      idEl.className = 'shop-item-id';
+      idEl.textContent = fid;
+
+      info.append(nameEl, idEl);
+      label.append(cb, info);
+
+      if (isMapped) {
+        const badge = document.createElement('span');
+        badge.className = 'badge-active';
+        badge.textContent = 'Active';
+        label.append(badge);
+      }
+
+      shopListEl.append(label);
+    }
+
+    updateExportButtonLabels();
+  }
+
+  function renderJobProgress(job) {
+    currentJob = job || null;
+    updateExportButtonLabels();
+
+    if (!job || !Array.isArray(job.tasks) || job.tasks.length === 0) {
+      progressCard?.classList.add('hidden');
+      jobControlRow?.classList.add('hidden');
+      btnStopExport?.classList.add('hidden');
+      btnRetryFailed?.classList.add('hidden');
+      return;
+    }
+
+    const s = job.summary || {
+      total: job.tasks.length,
+      done: 0,
+      empty: 0,
+      failed: 0,
+      cancelled: 0,
+      running: 0,
+      queued: 0
+    };
+    const finishedCount = s.done + s.empty + s.failed + s.cancelled;
+    const pct = s.total > 0 ? Math.round((finishedCount / s.total) * 100) : 0;
+
+    // Control buttons (Stop / Retry Failed)
+    const retryableCount = s.failed + s.cancelled;
+    const showStop = Boolean(job.running);
+    const showRetry = !job.running && retryableCount > 0;
+
+    btnStopExport?.classList.toggle('hidden', !showStop);
+    btnRetryFailed?.classList.toggle('hidden', !showRetry);
+    if (btnRetryFailed && showRetry) {
+      btnRetryFailed.textContent = `↻ Retry Failed (${retryableCount})`;
+    }
+    jobControlRow?.classList.toggle('hidden', !showStop && !showRetry);
+
+    // Progress card
+    progressCard?.classList.remove('hidden');
+    if (progressBarFill) {
+      progressBarFill.style.width = `${pct}%`;
+    }
+    if (progressSummary) {
+      const parts = [`${s.done} done`];
+      if (s.empty > 0) parts.push(`${s.empty} empty`);
+      if (s.failed > 0) parts.push(`${s.failed} failed`);
+      if (job.running) parts.unshift(`${finishedCount}/${s.total}`);
+      progressSummary.textContent = parts.join(' · ');
+    }
+
+    if (!progressList) return;
+    progressList.textContent = '';
+
+    // Group tasks by formattedSellerId
+    const groups = new Map();
+    for (const task of job.tasks) {
+      let arr = groups.get(task.formattedSellerId);
+      if (!arr) {
+        arr = [];
+        groups.set(task.formattedSellerId, arr);
+      }
+      arr.push(task);
+    }
+
+    for (const [fid, tasks] of groups.entries()) {
+      const groupEl = document.createElement('div');
+      groupEl.className = 'progress-shop-group';
+
+      const first = tasks[0];
+      const mappedClient =
+        sheetClientMap[String(fid || '').toUpperCase()] || first.clientName || first.sellerName;
+
+      const header = document.createElement('div');
+      header.className = 'progress-shop-title';
+      const titleLeft = document.createElement('span');
+      titleLeft.textContent = mappedClient || fid;
+      const titleRight = document.createElement('span');
+      titleRight.className = 'progress-shop-id';
+      titleRight.textContent = fid;
+      header.append(titleLeft, titleRight);
+      groupEl.append(header);
+
+      for (const task of tasks) {
+        const row = document.createElement('div');
+        row.className = 'progress-task-row';
+
+        const lbl = document.createElement('span');
+        lbl.className = 'progress-task-label';
+        lbl.textContent = task.reportLabel || task.reportKey;
+
+        const pill = document.createElement('span');
+        let pillClass = 'pill-queued';
+        if (task.status === 'done') pillClass = 'pill-done';
+        else if (task.status === 'empty') pillClass = 'pill-empty';
+        else if (task.status === 'failed' || task.status === 'cancelled') pillClass = 'pill-failed';
+        else if (task.status !== 'queued') pillClass = 'pill-active';
+
+        pill.className = `task-pill ${pillClass}`;
+        pill.textContent = task.message || task.status;
+        if (task.error) pill.title = task.error;
+
+        row.append(lbl, pill);
+        groupEl.append(row);
+      }
+
+      progressList.append(groupEl);
+    }
+  }
+
+  function fetchSheetClientMap(forceRefresh = false) {
     chrome.runtime.sendMessage(
-      {
-        action: 'FORCE_REFRESH_TAB_SELLER',
-        tabId,
-        forceNetwork
-      },
+      { action: 'GET_SHEET_CLIENT_MAP', forceRefresh },
       (res) => {
         void chrome.runtime.lastError;
-        if (res?.ok && res.payload) {
-          renderShopData(res.payload, forceNetwork);
-        } else {
-          loadStoredData(forceNetwork);
+        if (res?.ok && res.map) {
+          sheetClientMap = res.map;
+          if (currentPayload) {
+            const activeShop = currentPayload.active_shop || currentPayload.shops[0];
+            const matched = sheetClientMap[String(activeShop?.formatted_seller_id || '').toUpperCase()];
+            setClientDisplay(matched || 'Unmapped', !matched);
+            renderMultiShopList();
+            if (currentJob) renderJobProgress(currentJob);
+          }
         }
-        if (onDone) onDone();
       }
     );
   }
 
-  // Check active tab domain
-  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-    const activeTab = tabs[0];
-    const isTikTokTab = isSupportedSellerUrl(activeTab?.url);
+  function renderShopData(payload, forceRefreshClient = false) {
+    currentPayload = payload;
+    const activeShop = payload.active_shop || payload.shops[0];
+    emptyState.classList.add('hidden');
+    sellerSection.classList.remove('hidden');
 
-    if (isTikTokTab && activeTab?.id) {
-      statusBadge.className = 'status-badge status-connected';
-      statusText.textContent = 'Seller Center Tab';
-      loadStoredData(false);
-      // Sync live seller state from the active tab (even if tab was opened before extension reload)
-      requestLiveTabSellerRefresh(activeTab.id, false);
-    } else {
-      statusBadge.className = 'status-badge status-inactive';
-      statusText.textContent = 'Not on TikTok';
-      loadStoredData(false);
+    const country = activeShop.country || '--';
+    formattedSellerId.textContent = activeShop.formatted_seller_id;
+    if (regionParamBadge) {
+      regionParamBadge.textContent = `?shop_region=${country}`;
     }
-  });
+
+    // Default selection: current active shop (preserve user selections if still valid)
+    const validIds = new Set(payload.shops.map((s) => s.formatted_seller_id));
+    selectedShopIds = new Set([...selectedShopIds].filter((id) => validIds.has(id)));
+    if (selectedShopIds.size === 0 && activeShop.formatted_seller_id) {
+      selectedShopIds.add(activeShop.formatted_seller_id);
+    }
+
+    const cachedClient =
+      sheetClientMap[String(activeShop.formatted_seller_id || '').toUpperCase()] ||
+      activeShop.resolved_client;
+    if (!forceRefreshClient && cachedClient) {
+      setClientDisplay(cachedClient, cachedClient === 'Unmapped');
+    } else {
+      setClientDisplay('Loading...', false);
+    }
+
+    renderMultiShopList();
+    fetchSheetClientMap(forceRefreshClient);
+  }
+
+  function showEmptyState() {
+    currentPayload = null;
+    sellerSection.classList.add('hidden');
+    emptyState.classList.remove('hidden');
+  }
 
   function loadStoredData(forceRefreshClient = false) {
     chrome.storage.local.get(['ttk_seller_payload'], (result) => {
@@ -375,217 +486,207 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  function setClientDisplay(clientLabel, isUnmapped = false) {
-    if (!shopClient) return;
-    shopClient.textContent = clientLabel || 'Unmapped';
-    shopClient.classList.toggle('is-unmapped', Boolean(isUnmapped));
+  function loadJobState() {
+    chrome.runtime.sendMessage({ action: 'GET_EXPORT_JOB' }, (res) => {
+      void chrome.runtime.lastError;
+      if (res?.ok) {
+        renderJobProgress(res.job);
+      }
+    });
   }
 
-  function resolveAndRenderClient(sellerId, forceRefresh = false) {
-    if (!shopClient) return;
-    if (!sellerId) {
-      setClientDisplay('Unmapped', true);
+  function requestLiveTabSellerRefresh(tabId, forceNetwork = false, onDone = null) {
+    if (!tabId) {
+      loadStoredData(forceNetwork);
+      if (onDone) onDone();
       return;
     }
-
     chrome.runtime.sendMessage(
-      {
-        action: 'RESOLVE_SELLER_CLIENT',
-        sellerId,
-        forceRefresh
-      },
+      { action: 'FORCE_REFRESH_TAB_SELLER', tabId, forceNetwork },
       (res) => {
-        if (chrome.runtime.lastError || !res || !res.ok) {
-          setClientDisplay('Unmapped', true);
-          return;
+        void chrome.runtime.lastError;
+        if (res?.ok && res.payload) {
+          renderShopData(res.payload, forceNetwork);
+        } else {
+          loadStoredData(forceNetwork);
         }
-        setClientDisplay(res.client || 'Unmapped', Boolean(res.unmapped));
+        if (onDone) onDone();
       }
     );
   }
 
-  function renderShopData(payload, forceRefreshClient = false) {
-    const shop = payload.active_shop || payload.shops[0];
-    emptyState.classList.add('hidden');
-    sellerSection.classList.remove('hidden');
-
-    const country = shop.country || '--';
-    formattedSellerId.textContent = shop.formatted_seller_id;
-
-    if (!forceRefreshClient && shop.resolved_client) {
-      setClientDisplay(shop.resolved_client, shop.resolved_client === 'Unmapped');
-    } else if (!shopClient.textContent || shopClient.textContent === '--') {
-      setClientDisplay('Loading...', false);
-    }
-    resolveAndRenderClient(shop.formatted_seller_id, forceRefreshClient);
-
-    if (regionParamBadge) {
-      regionParamBadge.textContent = `?shop_region=${country}`;
+  function startApiExport(scope) {
+    const shops = getSelectedShops();
+    if (shops.length === 0) {
+      renderLog('Please select at least one shop to export.', 'error');
+      return;
     }
 
-    currentReportUrls =
-      shop.report_urls || buildFallbackReportUrls(country, payload.endpoint_url);
-  }
-
-  function showEmptyState() {
-    sellerSection.classList.add('hidden');
-    emptyState.classList.remove('hidden');
-  }
-
-  // Refresh button
-  btnRefresh.addEventListener('click', () => {
-    const origDisabled = btnRefresh.disabled;
-    btnRefresh.disabled = true;
-    if (shopClient && !sellerSection.classList.contains('hidden')) {
-      setClientDisplay('Refreshing...', false);
-    }
-
-    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
-      const activeTab = tabs[0];
-      const isTikTokTab = isSupportedSellerUrl(activeTab?.url);
-      if (isTikTokTab && activeTab?.id) {
-        statusBadge.className = 'status-badge status-connected';
-        statusText.textContent = 'Seller Center Tab';
-        requestLiveTabSellerRefresh(activeTab.id, true, () => {
-          btnRefresh.disabled = origDisabled;
-        });
-      } else {
-        loadStoredData(true);
-        btnRefresh.disabled = origDisabled;
-      }
-    });
-  });
-
-  // Clear data
-  btnClear.addEventListener('click', () => {
-    chrome.runtime.sendMessage({ action: 'CLEAR_SELLER_DATA' }, () => {
-      void chrome.runtime.lastError;
-      showEmptyState();
-    });
-  });
-
-  // Open TikTok Seller Center
-  btnOpenSeller.addEventListener('click', () => {
-    chrome.tabs.create({ url: 'https://seller.tiktok.com' });
-  });
-
-  function startExportWorkflow(scope) {
-    if (!currentReportUrls) return;
     savePeriodConfig();
     const periodConfig = getPeriodConfigFromInputs();
+    renderLog('');
 
-    renderExportButtonsState(scope);
-    renderWorkflowLog({ text: '⏳ Starting background export tab...' });
+    const enrichedShops = shops.map((s) => ({
+      ...s,
+      client_name: sheetClientMap[String(s.formatted_seller_id || '').toUpperCase()] || s.resolved_client || ''
+    }));
 
     chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
       const activeTab = tabs[0];
-      const currentSellerId = formattedSellerId?.textContent?.trim() || null;
       chrome.runtime.sendMessage(
         {
-          action: 'START_FULL_WORKFLOW',
-          scope,
+          action: 'START_API_EXPORT',
           tabId: activeTab?.id || null,
-          sellerId: currentSellerId && !currentSellerId.includes('--') ? currentSellerId : null,
-          reportUrls: currentReportUrls,
-          periodConfig
+          shops: enrichedShops,
+          periodConfig,
+          scope
         },
         (res) => {
           const lastErr = chrome.runtime.lastError;
           if (lastErr || !res || !res.ok) {
-            renderExportButtonsState(false);
-            renderWorkflowLog({
-              text:
-                lastErr?.message ||
-                res?.error ||
-                'Failed to start background export. Please click Reload on chrome://extensions.',
-              isError: true
-            });
+            renderLog(lastErr?.message || res?.error || 'Failed to start export.', 'error');
           }
         }
       );
     });
   }
 
-  if (btnExportAll) {
-    btnExportAll.addEventListener('click', () => startExportWorkflow('all'));
-  }
-  if (btnExportLive) {
-    btnExportLive.addEventListener('click', () => startExportWorkflow('live'));
-  }
-  if (btnExportVideo) {
-    btnExportVideo.addEventListener('click', () => startExportWorkflow('video'));
-  }
+  // Event listeners
+  modeBtnDay?.addEventListener('click', () => {
+    applyModeUI('day');
+    savePeriodConfig();
+  });
+  modeBtnMonth?.addEventListener('click', () => {
+    applyModeUI('month');
+    savePeriodConfig();
+  });
+  inputSingleDate?.addEventListener('change', savePeriodConfig);
+  inputTargetMonth?.addEventListener('change', savePeriodConfig);
 
-  // --- API Recorder (Phase 0) ---
-  const btnRecordToggle = document.getElementById('btn-record-toggle');
-  const btnRecordDownload = document.getElementById('btn-record-download');
-  const btnRecordClear = document.getElementById('btn-record-clear');
-  const apiRecordCount = document.getElementById('api-record-count');
-
-  function renderRecorderState() {
-    chrome.storage.local.get(['ttk_record_mode', 'ttk_api_records'], (res) => {
-      const isOn = Boolean(res.ttk_record_mode);
-      const count = (res.ttk_api_records || []).length;
-      if (btnRecordToggle) {
-        btnRecordToggle.textContent = isOn ? '■ Stop Recording' : '● Start Recording';
-        btnRecordToggle.classList.toggle('btn-primary', isOn);
-        btnRecordToggle.classList.toggle('btn-secondary', !isOn);
-      }
-      if (apiRecordCount) {
-        apiRecordCount.textContent = `${count} calls${isOn ? ' · REC' : ''}`;
-      }
-    });
-  }
-
-  if (btnRecordToggle) {
-    btnRecordToggle.addEventListener('click', () => {
-      chrome.storage.local.get(['ttk_record_mode'], (res) => {
-        chrome.storage.local.set({ ttk_record_mode: !res.ttk_record_mode }, renderRecorderState);
-      });
-    });
-  }
-
-  if (btnRecordDownload) {
-    btnRecordDownload.addEventListener('click', () => {
-      chrome.storage.local.get(['ttk_api_records'], (res) => {
-        const records = res.ttk_api_records || [];
-        const blob = new Blob([JSON.stringify(records, null, 2)], { type: 'application/json' });
-        const blobUrl = URL.createObjectURL(blob);
-        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-        chrome.downloads.download(
-          { url: blobUrl, filename: `ttk_api_records_${stamp}.json`, saveAs: false },
-          () => {
-            void chrome.runtime.lastError;
-            setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
-          }
-        );
-      });
-    });
-  }
-
-  if (btnRecordClear) {
-    btnRecordClear.addEventListener('click', () => {
-      chrome.runtime.sendMessage({ action: 'CLEAR_API_RECORDS' }, () => {
-        void chrome.runtime.lastError;
-        renderRecorderState();
-      });
-    });
-  }
-
-  renderRecorderState();
-
-  // Listen for storage changes in real time
-  chrome.storage.onChanged.addListener((changes, namespace) => {
-    if (namespace === 'local' && (changes.ttk_record_mode || changes.ttk_api_records)) {
-      renderRecorderState();
+  btnSelectActive?.addEventListener('click', () => {
+    const shops = currentPayload?.shops || [];
+    const activeIds = shops
+      .filter((s) => Boolean(sheetClientMap[String(s.formatted_seller_id || '').toUpperCase()]))
+      .map((s) => s.formatted_seller_id);
+    if (activeIds.length > 0) {
+      selectedShopIds = new Set(activeIds);
+    } else if (currentPayload?.active_shop?.formatted_seller_id) {
+      selectedShopIds = new Set([currentPayload.active_shop.formatted_seller_id]);
     }
-    if (namespace === 'local') {
-      if (changes.ttk_seller_payload) {
-        loadStoredData();
+    renderMultiShopList();
+  });
+
+  btnSelectCurrent?.addEventListener('click', () => {
+    const cur = currentPayload?.active_shop?.formatted_seller_id;
+    if (cur) selectedShopIds = new Set([cur]);
+    renderMultiShopList();
+  });
+
+  btnSelectAll?.addEventListener('click', () => {
+    selectedShopIds = new Set((currentPayload?.shops || []).map((s) => s.formatted_seller_id));
+    renderMultiShopList();
+  });
+
+  btnExportAll?.addEventListener('click', () => startApiExport('all'));
+  btnExportLive?.addEventListener('click', () => startApiExport('live'));
+  btnExportVideo?.addEventListener('click', () => startApiExport('video'));
+
+  btnStopExport?.addEventListener('click', () => {
+    chrome.runtime.sendMessage({ action: 'STOP_API_EXPORT' }, () => {
+      void chrome.runtime.lastError;
+    });
+  });
+
+  btnRetryFailed?.addEventListener('click', () => {
+    renderLog('');
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      chrome.runtime.sendMessage(
+        { action: 'RETRY_FAILED_EXPORT', tabId: tabs[0]?.id || null },
+        (res) => {
+          const lastErr = chrome.runtime.lastError;
+          if (lastErr || !res || !res.ok) {
+            renderLog(lastErr?.message || res?.error || 'Retry failed.', 'error');
+          }
+        }
+      );
+    });
+  });
+
+  btnRefresh?.addEventListener('click', () => {
+    btnRefresh.disabled = true;
+    if (shopClient && !sellerSection.classList.contains('hidden')) {
+      setClientDisplay('Refreshing...', false);
+    }
+    chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+      const activeTab = tabs[0];
+      if (isSupportedSellerUrl(activeTab?.url) && activeTab?.id) {
+        statusBadge.className = 'status-badge status-connected';
+        statusText.textContent = 'Seller Center Tab';
+        requestLiveTabSellerRefresh(activeTab.id, true, () => {
+          btnRefresh.disabled = false;
+        });
+      } else {
+        loadStoredData(true);
+        btnRefresh.disabled = false;
       }
-      if (changes.ttk_workflow_running || changes.ttk_workflow_log) {
-        loadWorkflowState();
+    });
+  });
+
+  btnClear?.addEventListener('click', () => {
+    chrome.runtime.sendMessage({ action: 'CLEAR_SELLER_DATA' }, () => {
+      void chrome.runtime.lastError;
+      renderJobProgress(null);
+      renderLog('');
+      showEmptyState();
+    });
+  });
+
+  btnOpenSeller?.addEventListener('click', () => {
+    chrome.tabs.create({ url: 'https://seller.tiktok.com' });
+  });
+
+  // Verify background worker version
+  chrome.runtime.sendMessage({ action: 'CHECK_BACKGROUND_READY' }, (res) => {
+    if (chrome.runtime.lastError || !res || !res.ok) {
+      renderLog('⚠️ Please click Reload (🔄) on chrome://extensions.', 'error');
+      return;
+    }
+    if (res.version !== EXPECTED_BG_VERSION) {
+      if (localStorage.getItem('ttk_bg_reload_v') !== EXPECTED_BG_VERSION) {
+        localStorage.setItem('ttk_bg_reload_v', EXPECTED_BG_VERSION);
+        chrome.runtime.reload();
+        return;
       }
+      renderLog('⚠️ Background worker outdated. Please Reload on chrome://extensions.', 'error');
+    }
+  });
+
+  // Initial load
+  loadStoredPeriodConfig();
+  loadJobState();
+
+  chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
+    const activeTab = tabs[0];
+    if (isSupportedSellerUrl(activeTab?.url) && activeTab?.id) {
+      statusBadge.className = 'status-badge status-connected';
+      statusText.textContent = 'Seller Center Tab';
+      loadStoredData(false);
+      requestLiveTabSellerRefresh(activeTab.id, false);
+    } else {
+      statusBadge.className = 'status-badge status-inactive';
+      statusText.textContent = 'Not on TikTok';
+      loadStoredData(false);
+    }
+  });
+
+  // Real-time updates from background engine
+  chrome.storage.onChanged.addListener((changes, namespace) => {
+    if (namespace !== 'local') return;
+    if (changes.ttk_seller_payload) {
+      loadStoredData(false);
+    }
+    if (changes.ttk_export_job) {
+      renderJobProgress(changes.ttk_export_job.newValue || null);
     }
   });
 });
