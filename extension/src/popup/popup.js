@@ -155,6 +155,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function getDefaultPreviousMonthStr() {
     const d = new Date();
+    d.setDate(1);
     d.setMonth(d.getMonth() - 1);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   }
@@ -183,16 +184,17 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function loadStoredPeriodConfig() {
+    const defDate = getDefaultYesterdayStr(); // Always default to D-1 on popup open
+    const defMonth = getDefaultPreviousMonthStr(); // Always default to M-1 on popup open
+    if (inputSingleDate) inputSingleDate.value = defDate;
+    if (inputTargetMonth) inputTargetMonth.value = defMonth;
+
     chrome.storage.local.get(['ttk_period_config'], (res) => {
-      const defDate = getDefaultYesterdayStr();
-      const defMonth = getDefaultPreviousMonthStr();
-      const cfg = res.ttk_period_config || { mode: 'day', date: defDate, month: defMonth };
-      if (inputSingleDate) inputSingleDate.value = cfg.date || defDate;
-      if (inputTargetMonth) inputTargetMonth.value = cfg.month || defMonth;
-      applyModeUI(cfg.mode || 'day');
-      if (!res.ttk_period_config) {
-        chrome.storage.local.set({ ttk_period_config: cfg });
-      }
+      const mode = res.ttk_period_config?.mode === 'month' ? 'month' : 'day';
+      applyModeUI(mode);
+      chrome.storage.local.set({
+        ttk_period_config: { mode, date: defDate, month: defMonth }
+      });
     });
   }
 
