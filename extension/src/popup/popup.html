@@ -100,10 +100,23 @@
           </div>
 
           <div id="field-day-wrapper" class="period-field-wrapper">
-            <label class="date-field">
-              <span class="date-label">Target Date (Daily folder)</span>
-              <input type="date" id="input-single-date" class="date-input" />
-            </label>
+            <div class="date-label-row">
+              <span class="date-label" id="day-range-label">Target Date (D-1)</span>
+              <label class="multi-day-toggle" title="Export multiple consecutive days as separate single-day reports">
+                <input type="checkbox" id="toggle-multi-day" />
+                <span>Multi-day</span>
+              </label>
+            </div>
+            <div id="date-inputs-row" class="date-inputs-row">
+              <label class="date-field">
+                <span class="date-sublabel hidden" id="label-from-date">From</span>
+                <input type="date" id="input-single-date" class="date-input" />
+              </label>
+              <label class="date-field hidden" id="field-end-date-wrapper">
+                <span class="date-sublabel">To</span>
+                <input type="date" id="input-end-date" class="date-input" />
+              </label>
+            </div>
           </div>
 
           <div id="field-month-wrapper" class="period-field-wrapper hidden">

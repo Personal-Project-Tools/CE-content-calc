@@ -517,10 +517,11 @@
       throw new Error(`Unknown report key: ${task.reportKey}`);
     }
 
+    const effectivePeriod = task.periodConfig || periodConfig;
     const sellerId = task.sellerId;
     const region = task.region;
     const query = buildCommonQuery(sellerId);
-    const timeDescriptor = computeTimeDescriptor(periodConfig, region, reportDef.group);
+    const timeDescriptor = computeTimeDescriptor(effectivePeriod, region, reportDef.group);
     let activeOrigin = fallbackOrigin;
 
     if (signal?.aborted) throw new Error('Export stopped by user');
@@ -748,7 +749,7 @@
     if (signal?.aborted) throw new Error('Export stopped by user');
 
     // 4) Direct download to CE-Reports/...
-    const targetFilename = buildTargetFilename(periodConfig, task.formattedSellerId, reportDef);
+    const targetFilename = buildTargetFilename(effectivePeriod, task.formattedSellerId, reportDef);
     updateTask(task, {
       status: 'downloading',
       message: 'Downloading...'
@@ -824,12 +825,56 @@
     }
   }
 
+  const MAX_MULTI_DAY_SPAN = 31;
+
+  function expandPeriodConfigs(periodConfig) {
+    if (periodConfig?.mode === 'month') {
+      const m = String(periodConfig.month || '').trim();
+      return [{ mode: 'month', month: m, periodLabel: m }];
+    }
+
+    const startDate = String(periodConfig?.date || '').trim();
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(startDate)) {
+      throw new Error('Please choose a valid Target Date.');
+    }
+
+    const isMulti = Boolean(periodConfig?.multiDay);
+    const endDate = isMulti && periodConfig?.endDate
+      ? String(periodConfig.endDate).trim()
+      : startDate;
+
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(endDate)) {
+      throw new Error('Please choose a valid End Date.');
+    }
+    if (endDate < startDate) {
+      throw new Error('End Date must be on or after Start Date.');
+    }
+
+    const periods = [];
+    let cur = startDate;
+    while (cur <= endDate) {
+      if (periods.length >= MAX_MULTI_DAY_SPAN) {
+        throw new Error(`Date range cannot exceed ${MAX_MULTI_DAY_SPAN} days.`);
+      }
+      periods.push({ mode: 'day', date: cur, periodLabel: cur });
+      cur = addDaysYMD(cur, 1);
+    }
+    return periods;
+  }
+
   async function startBatchExport({ tabId, shops, periodConfig, scope = 'all' }) {
     if (currentJob?.running) {
       return { ok: false, error: 'An export batch is already running.' };
     }
     if (!Array.isArray(shops) || shops.length === 0) {
       return { ok: false, error: 'Please select at least one shop to export.' };
+    }
+
+    let expandedPeriods;
+    try {
+      expandedPeriods = expandPeriodConfigs(periodConfig);
+    } catch (err) {
+      return { ok: false, error: err?.message || String(err) };
     }
 
     let resolved;
@@ -849,25 +894,29 @@
       const formattedSellerId = shop.formatted_seller_id || `${region}.TTK.${sellerId}`;
       if (!sellerId) continue;
 
-      for (const reportKey of reportKeys) {
-        const def = REPORT_DEFS[reportKey];
-        tasks.push({
-          id: `${formattedSellerId}::${reportKey}`,
-          sellerId,
-          formattedSellerId,
-          sellerName: shop.seller_name || formattedSellerId,
-          clientName: shop.client_name || shop.resolved_client || '',
-          region,
-          reportKey,
-          reportLabel: def.shortLabel,
-          status: 'queued',
-          message: 'Queued',
-          totalRows: null,
-          elapsedSec: 0,
-          error: null,
-          startedAt: null,
-          finishedAt: null
-        });
+      for (const singlePeriod of expandedPeriods) {
+        for (const reportKey of reportKeys) {
+          const def = REPORT_DEFS[reportKey];
+          tasks.push({
+            id: `${formattedSellerId}::${singlePeriod.periodLabel}::${reportKey}`,
+            sellerId,
+            formattedSellerId,
+            sellerName: shop.seller_name || formattedSellerId,
+            clientName: shop.client_name || shop.resolved_client || '',
+            region,
+            periodLabel: singlePeriod.periodLabel,
+            periodConfig: singlePeriod,
+            reportKey,
+            reportLabel: def.shortLabel,
+            status: 'queued',
+            message: 'Queued',
+            totalRows: null,
+            elapsedSec: 0,
+            error: null,
+            startedAt: null,
+            finishedAt: null
+          });
+        }
       }
     }
 

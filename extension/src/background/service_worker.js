@@ -1,6 +1,6 @@
 importScripts('export_engine.js');
 
-const BG_VERSION = '3.0.1';
+const BG_VERSION = '3.1.0';
 
 const TIKTOK_DOMAIN_KEYWORDS = [
   'tiktok',

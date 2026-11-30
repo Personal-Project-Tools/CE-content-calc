@@ -474,6 +474,40 @@ body {
 .period-field-wrapper {
   display: flex;
   flex-direction: column;
+  gap: 4px;
+}
+
+.date-label-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.multi-day-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--accent-cyan);
+  cursor: pointer;
+  user-select: none;
+}
+
+.multi-day-toggle input[type="checkbox"] {
+  accent-color: var(--accent-pink);
+  cursor: pointer;
+}
+
+.date-inputs-row {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 6px;
+}
+
+.date-inputs-row.is-multi {
+  grid-template-columns: 1fr 1fr;
 }
 
 .date-field {
@@ -486,6 +520,16 @@ body {
   font-size: 10px;
   font-weight: 600;
   color: var(--text-muted);
+}
+
+.date-label.is-warning {
+  color: #fca5a5;
+}
+
+.date-sublabel {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-secondary);
 }
 
 .date-input {
