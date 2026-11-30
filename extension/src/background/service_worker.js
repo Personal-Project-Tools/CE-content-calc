@@ -1,4 +1,4 @@
-const BG_VERSION = '2.2.8';
+const BG_VERSION = '2.2.9';
 
 // --- API Recorder storage (Phase 0) ---
 const API_RECORD_LIMIT = 400;
@@ -496,6 +496,24 @@ if (chrome.downloads && chrome.downloads.onCreated) {
     }
     if (downloadItem.finalUrl) {
       recentTriggeredDownloadUrls.add(downloadItem.finalUrl);
+    }
+    // Also log download URLs when API Recorder is ON (Phase 0 discovery)
+    const dlUrl = String(downloadItem.url || '');
+    if (dlUrl && !dlUrl.startsWith('blob:chrome-extension') && !dlUrl.startsWith('data:')) {
+      chrome.storage.local.get(['ttk_record_mode'], (res) => {
+        if (res?.ttk_record_mode) {
+          queueApiRecord({
+            via: 'chrome.downloads',
+            ts: now,
+            method: 'GET',
+            url: dlUrl,
+            finalUrl: downloadItem.finalUrl || '',
+            referrer: downloadItem.referrer || '',
+            filename: downloadItem.filename || '',
+            mime: downloadItem.mime || ''
+          });
+        }
+      });
     }
     chrome.tabs.query(
       {

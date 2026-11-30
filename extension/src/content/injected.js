@@ -414,12 +414,25 @@
     if (!shouldRecordUrl(url)) return;
     const method = (init.method || input?.method || 'GET').toUpperCase();
     const reqHeaders = { ...headersToObject(input?.headers), ...headersToObject(init.headers) };
-    const reqBody = serializeBody(init.body);
+    const reqBodyPromise =
+      init.body != null
+        ? Promise.resolve(serializeBody(init.body))
+        : typeof Request !== 'undefined' && input instanceof Request && method !== 'GET' && method !== 'HEAD'
+          ? input
+              .clone()
+              .text()
+              .then((t) => (t ? t.slice(0, RECORD_BODY_LIMIT) : null))
+              .catch(() => null)
+          : Promise.resolve(null);
     const respHeaders = headersToObject(response.headers);
-    response
-      .clone()
-      .text()
-      .then((text) => {
+    Promise.all([
+      reqBodyPromise,
+      response
+        .clone()
+        .text()
+        .catch(() => '')
+    ])
+      .then(([reqBody, text]) => {
         emitApiRecord({
           via: 'fetch',
           ts: Date.now(),
