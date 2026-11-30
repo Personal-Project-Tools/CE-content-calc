@@ -86,7 +86,7 @@ if (!('CommandEvent' in window)) {
 // --- Extension Popup State & Logic ---
 
 document.addEventListener('DOMContentLoaded', () => {
-  const EXPECTED_BG_VERSION = '3.0.1';
+  const EXPECTED_BG_VERSION = '3.1.0';
 
   const statusBadge = document.getElementById('connection-status');
   const statusText = document.getElementById('status-text');
@@ -108,7 +108,13 @@ document.addEventListener('DOMContentLoaded', () => {
   const modeBtnMonth = document.getElementById('mode-btn-month');
   const fieldDayWrapper = document.getElementById('field-day-wrapper');
   const fieldMonthWrapper = document.getElementById('field-month-wrapper');
+  const dayRangeLabel = document.getElementById('day-range-label');
+  const toggleMultiDay = document.getElementById('toggle-multi-day');
+  const dateInputsRow = document.getElementById('date-inputs-row');
+  const labelFromDate = document.getElementById('label-from-date');
+  const fieldEndDateWrapper = document.getElementById('field-end-date-wrapper');
   const inputSingleDate = document.getElementById('input-single-date');
+  const inputEndDate = document.getElementById('input-end-date');
   const inputTargetMonth = document.getElementById('input-target-month');
 
   const btnExportAll = document.getElementById('btn-export-all');
@@ -155,14 +161,65 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function getDefaultPreviousMonthStr() {
     const d = new Date();
+    d.setDate(1);
     d.setMonth(d.getMonth() - 1);
     return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
   }
 
+  function getDayRangeInfo() {
+    const isMulti = currentPeriodMode === 'day' && Boolean(toggleMultiDay?.checked);
+    const startStr = inputSingleDate?.value || getDefaultYesterdayStr();
+    const endStr = isMulti ? inputEndDate?.value || startStr : startStr;
+
+    if (!isMulti) {
+      return { isMulti: false, days: 1, valid: true, startStr, endStr: startStr };
+    }
+    if (endStr < startStr) {
+      return { isMulti: true, days: 0, valid: false, error: 'End date must be >= Start date', startStr, endStr };
+    }
+    const [sy, sm, sd] = startStr.split('-').map(Number);
+    const [ey, em, ed] = endStr.split('-').map(Number);
+    const diffDays =
+      Math.round((Date.UTC(ey, em - 1, ed) - Date.UTC(sy, sm - 1, sd)) / 86400000) + 1;
+    if (diffDays > 31) {
+      return { isMulti: true, days: diffDays, valid: false, error: 'Max 31 days per batch', startStr, endStr };
+    }
+    return { isMulti: true, days: diffDays, valid: true, startStr, endStr };
+  }
+
+  function applyMultiDayUI() {
+    const isMulti = Boolean(toggleMultiDay?.checked);
+    dateInputsRow?.classList.toggle('is-multi', isMulti);
+    labelFromDate?.classList.toggle('hidden', !isMulti);
+    fieldEndDateWrapper?.classList.toggle('hidden', !isMulti);
+
+    if (isMulti && inputEndDate && inputSingleDate && !inputEndDate.value) {
+      inputEndDate.value = inputSingleDate.value || getDefaultYesterdayStr();
+    }
+
+    const info = getDayRangeInfo();
+    if (dayRangeLabel) {
+      dayRangeLabel.classList.toggle('is-warning', !info.valid);
+      if (!isMulti) {
+        const isD1 = info.startStr === getDefaultYesterdayStr();
+        dayRangeLabel.textContent = isD1 ? 'Target Date (D-1)' : 'Target Date (Daily)';
+      } else if (!info.valid) {
+        dayRangeLabel.textContent = info.error;
+      } else {
+        dayRangeLabel.textContent = `Target Range (${info.days} single-day ${info.days > 1 ? 'jobs' : 'job'})`;
+      }
+    }
+    updateExportButtonLabels();
+  }
+
   function getPeriodConfigFromInputs() {
+    const isMulti = currentPeriodMode === 'day' && Boolean(toggleMultiDay?.checked);
+    const startDate = inputSingleDate?.value || getDefaultYesterdayStr();
     return {
       mode: currentPeriodMode,
-      date: inputSingleDate?.value || getDefaultYesterdayStr(),
+      date: startDate,
+      multiDay: isMulti,
+      endDate: isMulti ? inputEndDate?.value || startDate : startDate,
       month: inputTargetMonth?.value || getDefaultPreviousMonthStr()
     };
   }
@@ -176,6 +233,7 @@ document.addEventListener('DOMContentLoaded', () => {
     modeBtnMonth?.setAttribute('aria-selected', String(!isDay));
     fieldDayWrapper?.classList.toggle('hidden', !isDay);
     fieldMonthWrapper?.classList.toggle('hidden', isDay);
+    updateExportButtonLabels();
   }
 
   function savePeriodConfig() {
@@ -183,16 +241,20 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   function loadStoredPeriodConfig() {
+    const defDate = getDefaultYesterdayStr(); // Always default to D-1 on popup open
+    const defMonth = getDefaultPreviousMonthStr(); // Always default to M-1 on popup open
+    if (inputSingleDate) inputSingleDate.value = defDate;
+    if (inputEndDate) inputEndDate.value = defDate;
+    if (toggleMultiDay) toggleMultiDay.checked = false;
+    if (inputTargetMonth) inputTargetMonth.value = defMonth;
+    applyMultiDayUI();
+
     chrome.storage.local.get(['ttk_period_config'], (res) => {
-      const defDate = getDefaultYesterdayStr();
-      const defMonth = getDefaultPreviousMonthStr();
-      const cfg = res.ttk_period_config || { mode: 'day', date: defDate, month: defMonth };
-      if (inputSingleDate) inputSingleDate.value = cfg.date || defDate;
-      if (inputTargetMonth) inputTargetMonth.value = cfg.month || defMonth;
-      applyModeUI(cfg.mode || 'day');
-      if (!res.ttk_period_config) {
-        chrome.storage.local.set({ ttk_period_config: cfg });
-      }
+      const mode = res.ttk_period_config?.mode === 'month' ? 'month' : 'day';
+      applyModeUI(mode);
+      chrome.storage.local.set({
+        ttk_period_config: { mode, date: defDate, multiDay: false, endDate: defDate, month: defMonth }
+      });
     });
   }
 
@@ -228,22 +290,29 @@ document.addEventListener('DOMContentLoaded', () => {
 
   function updateExportButtonLabels() {
     const isRunning = Boolean(currentJob?.running);
-    const count = getSelectedShops().length;
-    const suffix = count > 1 ? ` (${count} shops)` : '';
+    const shopCount = getSelectedShops().length;
+    const rangeInfo = getDayRangeInfo();
+    const dayCount = currentPeriodMode === 'day' ? rangeInfo.days : 1;
+    const isInvalidRange = currentPeriodMode === 'day' && !rangeInfo.valid;
+
+    const parts = [];
+    if (shopCount > 1) parts.push(`${shopCount} shops`);
+    if (dayCount > 1) parts.push(`${dayCount} days`);
+    const suffix = parts.length > 0 ? ` (${parts.join(' × ')})` : '';
 
     if (btnExportAll) {
-      btnExportAll.disabled = isRunning;
+      btnExportAll.disabled = isRunning || isInvalidRange;
       btnExportAll.textContent = isRunning
         ? '⏳ Exporting via API...'
         : `▶ Export All 4 Reports${suffix}`;
     }
     if (btnExportLive) {
-      btnExportLive.disabled = isRunning;
-      btnExportLive.textContent = `Export LIVE${count > 1 ? ` (${count})` : ''}`;
+      btnExportLive.disabled = isRunning || isInvalidRange;
+      btnExportLive.textContent = `Export LIVE${suffix}`;
     }
     if (btnExportVideo) {
-      btnExportVideo.disabled = isRunning;
-      btnExportVideo.textContent = `Export Video${count > 1 ? ` (${count})` : ''}`;
+      btnExportVideo.disabled = isRunning || isInvalidRange;
+      btnExportVideo.textContent = `Export Video${suffix}`;
     }
   }
 
@@ -362,29 +431,37 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!progressList) return;
     progressList.textContent = '';
 
-    // Group tasks by formattedSellerId
+    // Group tasks by formattedSellerId + periodLabel (supports multi-day jobs clearly)
     const groups = new Map();
+    const distinctPeriods = new Set(job.tasks.map((t) => t.periodLabel).filter(Boolean));
+    const showPeriodInHeader = distinctPeriods.size > 1;
+
     for (const task of job.tasks) {
-      let arr = groups.get(task.formattedSellerId);
+      const groupKey = `${task.formattedSellerId}::${task.periodLabel || ''}`;
+      let arr = groups.get(groupKey);
       if (!arr) {
         arr = [];
-        groups.set(task.formattedSellerId, arr);
+        groups.set(groupKey, arr);
       }
       arr.push(task);
     }
 
-    for (const [fid, tasks] of groups.entries()) {
+    for (const tasks of groups.values()) {
       const groupEl = document.createElement('div');
       groupEl.className = 'progress-shop-group';
 
       const first = tasks[0];
+      const fid = first.formattedSellerId;
       const mappedClient =
         sheetClientMap[String(fid || '').toUpperCase()] || first.clientName || first.sellerName;
 
       const header = document.createElement('div');
       header.className = 'progress-shop-title';
       const titleLeft = document.createElement('span');
-      titleLeft.textContent = mappedClient || fid;
+      titleLeft.textContent =
+        showPeriodInHeader && first.periodLabel
+          ? `${mappedClient || fid} · ${first.periodLabel}`
+          : mappedClient || fid;
       const titleRight = document.createElement('span');
       titleRight.className = 'progress-shop-id';
       titleRight.textContent = fid;
@@ -560,7 +637,24 @@ document.addEventListener('DOMContentLoaded', () => {
     applyModeUI('month');
     savePeriodConfig();
   });
-  inputSingleDate?.addEventListener('change', savePeriodConfig);
+  inputSingleDate?.addEventListener('change', () => {
+    if (toggleMultiDay?.checked && inputEndDate && inputEndDate.value < inputSingleDate.value) {
+      inputEndDate.value = inputSingleDate.value;
+    }
+    applyMultiDayUI();
+    savePeriodConfig();
+  });
+  inputEndDate?.addEventListener('change', () => {
+    applyMultiDayUI();
+    savePeriodConfig();
+  });
+  toggleMultiDay?.addEventListener('change', () => {
+    if (toggleMultiDay.checked && inputEndDate && inputSingleDate) {
+      inputEndDate.value = inputSingleDate.value || getDefaultYesterdayStr();
+    }
+    applyMultiDayUI();
+    savePeriodConfig();
+  });
   inputTargetMonth?.addEventListener('change', savePeriodConfig);
 
   btnSelectActive?.addEventListener('click', () => {
