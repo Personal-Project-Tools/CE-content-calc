@@ -1212,6 +1212,37 @@
     lastExportTaskCreatedTimestamp = Date.now();
   });
 
+  // --- API Recorder bridge (Phase 0) ---
+  function applyRecordMode(enabled) {
+    window.dispatchEvent(
+      new CustomEvent('TTK_SET_RECORD_MODE', { detail: { enabled: Boolean(enabled) } })
+    );
+  }
+
+  try {
+    chrome.storage.local.get(['ttk_record_mode'], (res) => {
+      applyRecordMode(res?.ttk_record_mode);
+    });
+    chrome.storage.onChanged.addListener((changes, namespace) => {
+      if (namespace === 'local' && changes.ttk_record_mode) {
+        applyRecordMode(changes.ttk_record_mode.newValue);
+      }
+    });
+  } catch {
+    // ignore
+  }
+
+  window.addEventListener('TTK_API_RECORD', (event) => {
+    if (!event?.detail) return;
+    try {
+      chrome.runtime.sendMessage({ action: 'APPEND_API_RECORD', entry: event.detail }, () => {
+        void chrome.runtime.lastError;
+      });
+    } catch {
+      // ignore
+    }
+  });
+
   function forwardDirectDownloadUrl(rawUrl) {
     if (!rawUrl || !isWorkflowRunning) return;
     chrome.runtime.sendMessage(

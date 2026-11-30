@@ -1,4 +1,27 @@
-const BG_VERSION = '2.2.7';
+const BG_VERSION = '2.2.8';
+
+// --- API Recorder storage (Phase 0) ---
+const API_RECORD_LIMIT = 400;
+let pendingApiRecords = [];
+let apiRecordFlushTimer = null;
+
+function flushApiRecords() {
+  apiRecordFlushTimer = null;
+  if (pendingApiRecords.length === 0) return;
+  const batch = pendingApiRecords;
+  pendingApiRecords = [];
+  chrome.storage.local.get(['ttk_api_records'], (res) => {
+    const merged = (res.ttk_api_records || []).concat(batch).slice(-API_RECORD_LIMIT);
+    chrome.storage.local.set({ ttk_api_records: merged });
+  });
+}
+
+function queueApiRecord(entry) {
+  pendingApiRecords.push(entry);
+  if (!apiRecordFlushTimer) {
+    apiRecordFlushTimer = setTimeout(flushApiRecords, 400);
+  }
+}
 
 const REPORT_PREFIX_MAP = {
   live_linked: '1_LIVE_Linked',
@@ -427,6 +450,11 @@ function getSellerAndPeriodFolder() {
 }
 
 function resolveDownloadSuggestion(downloadItem, suggest) {
+  const itemUrl = String(downloadItem.url || '');
+  if (itemUrl.startsWith('blob:chrome-extension') || itemUrl.startsWith('data:')) {
+    suggest();
+    return;
+  }
   if (!isTikTokReportDownload(downloadItem)) {
     suggest();
     return;
@@ -746,6 +774,22 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         sendResponse({ success: true, saved: payload.shops.length });
       }
     );
+    return true;
+  }
+
+  if (message.action === 'APPEND_API_RECORD') {
+    if (message.entry) {
+      queueApiRecord(message.entry);
+    }
+    sendResponse({ ok: true });
+    return false;
+  }
+
+  if (message.action === 'CLEAR_API_RECORDS') {
+    pendingApiRecords = [];
+    chrome.storage.local.set({ ttk_api_records: [] }, () => {
+      sendResponse({ ok: true });
+    });
     return true;
   }
 

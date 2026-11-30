@@ -350,11 +350,127 @@
     console.log('[TikTok Extension] Successfully captured Seller ID:', payload.shops.map(s => s.formatted_seller_id));
   }
 
+  // --- API Recorder (Phase 0): capture Seller Center API request/response shapes ---
+  let apiRecordMode = false;
+  const RECORD_BODY_LIMIT = 30000;
+  const RECORD_SKIP_RE = /\.(js|css|png|jpe?g|gif|svg|webp|woff2?|ttf|ico)(\?|$)|monitor|slardar|mssdk|\/log\/|mcs\.|\/tea\/|collect/i;
+  const RECORD_KEEP_RE = /\/api\/|export|download|task|compass/i;
+
+  window.addEventListener('TTK_SET_RECORD_MODE', (event) => {
+    apiRecordMode = Boolean(event?.detail?.enabled);
+    console.log(`[TikTok Extension] API Recorder ${apiRecordMode ? 'ON' : 'OFF'}`);
+  });
+
+  function shouldRecordUrl(url) {
+    if (!apiRecordMode || !url) return false;
+    return RECORD_KEEP_RE.test(url) && !RECORD_SKIP_RE.test(url);
+  }
+
+  function headersToObject(rawHeaders) {
+    const out = {};
+    if (!rawHeaders) return out;
+    try {
+      if (rawHeaders instanceof Headers) {
+        rawHeaders.forEach((v, k) => {
+          out[k] = v;
+        });
+      } else if (Array.isArray(rawHeaders)) {
+        for (const [k, v] of rawHeaders) out[k] = v;
+      } else if (typeof rawHeaders === 'object') {
+        Object.assign(out, rawHeaders);
+      }
+    } catch {
+      // ignore
+    }
+    return out;
+  }
+
+  function serializeBody(body) {
+    if (body == null) return null;
+    if (typeof body === 'string') return body.slice(0, RECORD_BODY_LIMIT);
+    if (body instanceof URLSearchParams) return body.toString().slice(0, RECORD_BODY_LIMIT);
+    if (body instanceof FormData) {
+      const obj = {};
+      body.forEach((v, k) => {
+        obj[k] = typeof v === 'string' ? v : '[file]';
+      });
+      return JSON.stringify(obj);
+    }
+    return `[${Object.prototype.toString.call(body)}]`;
+  }
+
+  function emitApiRecord(entry) {
+    try {
+      window.dispatchEvent(new CustomEvent('TTK_API_RECORD', { detail: entry }));
+    } catch {
+      // ignore
+    }
+  }
+
+  function recordFetchExchange(args, response) {
+    const input = args[0];
+    const init = args[1] || {};
+    const url = typeof input === 'string' ? input : input?.url || String(input || '');
+    if (!shouldRecordUrl(url)) return;
+    const method = (init.method || input?.method || 'GET').toUpperCase();
+    const reqHeaders = { ...headersToObject(input?.headers), ...headersToObject(init.headers) };
+    const reqBody = serializeBody(init.body);
+    const respHeaders = headersToObject(response.headers);
+    response
+      .clone()
+      .text()
+      .then((text) => {
+        emitApiRecord({
+          via: 'fetch',
+          ts: Date.now(),
+          pageUrl: window.location.href,
+          method,
+          url,
+          requestHeaders: reqHeaders,
+          requestBody: reqBody,
+          status: response.status,
+          responseHeaders: respHeaders,
+          responseBody: (text || '').slice(0, RECORD_BODY_LIMIT)
+        });
+      })
+      .catch(() => {});
+  }
+
+  function recordXhrExchange(xhr, body) {
+    if (!shouldRecordUrl(xhr.__reqUrl)) return;
+    let respText = '';
+    try {
+      respText =
+        xhr.responseType === '' || xhr.responseType === 'text'
+          ? xhr.responseText || ''
+          : `[responseType=${xhr.responseType}]`;
+    } catch {
+      respText = '';
+    }
+    emitApiRecord({
+      via: 'xhr',
+      ts: Date.now(),
+      pageUrl: window.location.href,
+      method: (xhr.__reqMethod || 'GET').toUpperCase(),
+      url: xhr.__reqUrl,
+      requestHeaders: xhr.__reqHeaders || {},
+      requestBody: serializeBody(body),
+      status: xhr.status,
+      responseHeaders: xhr.getAllResponseHeaders ? xhr.getAllResponseHeaders() : '',
+      responseBody: respText.slice(0, RECORD_BODY_LIMIT)
+    });
+  }
+
   // 1. Intercept window.fetch
   if (typeof window.fetch === 'function') {
     const originalFetch = window.fetch;
     window.fetch = async function (...args) {
       const response = await originalFetch.apply(this, args);
+      try {
+        recordFetchExchange(args, response);
+      } catch {
+        // ignore recorder errors
+      }
       try {
         const url = typeof args[0] === 'string' ? args[0] : args[0]?.url || '';
         if (url && url.includes(TARGET_ENDPOINT)) {
@@ -383,13 +499,32 @@
     const origOpen = XMLHttpRequest.prototype.open;
     const origSend = XMLHttpRequest.prototype.send;
 
+    const origSetRequestHeader = XMLHttpRequest.prototype.setRequestHeader;
+
     XMLHttpRequest.prototype.open = function (method, url, ...rest) {
       this.__reqUrl = typeof url === 'string' ? url : (url ? url.toString() : '');
+      this.__reqMethod = method;
+      this.__reqHeaders = {};
       return origOpen.call(this, method, url, ...rest);
+    };
+
+    XMLHttpRequest.prototype.setRequestHeader = function (name, value) {
+      try {
+        if (!this.__reqHeaders) this.__reqHeaders = {};
+        this.__reqHeaders[name] = value;
+      } catch {
+        // ignore
+      }
+      return origSetRequestHeader.call(this, name, value);
     };
 
     XMLHttpRequest.prototype.send = function (...args) {
       this.addEventListener('load', function () {
+        try {
+          recordXhrExchange(this, args[0]);
+        } catch {
+          // ignore recorder errors
+        }
         try {
           if (this.__reqUrl && this.__reqUrl.includes(TARGET_ENDPOINT)) {
             const jsonData = JSON.parse(this.responseText);

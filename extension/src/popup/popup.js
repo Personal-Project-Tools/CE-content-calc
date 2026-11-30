@@ -254,7 +254,7 @@ document.addEventListener('DOMContentLoaded', () => {
   loadWorkflowState();
 
   // Verify background service worker is up-to-date and downloads.onDeterminingFilename is active
-  const EXPECTED_BG_VERSION = '2.2.7';
+  const EXPECTED_BG_VERSION = '2.2.8';
   chrome.runtime.sendMessage({ action: 'CHECK_BACKGROUND_READY' }, (res) => {
     if (chrome.runtime.lastError || !res || !res.ok) {
       renderWorkflowLog({
@@ -516,8 +516,69 @@ document.addEventListener('DOMContentLoaded', () => {
     btnExportVideo.addEventListener('click', () => startExportWorkflow('video'));
   }
 
+  // --- API Recorder (Phase 0) ---
+  const btnRecordToggle = document.getElementById('btn-record-toggle');
+  const btnRecordDownload = document.getElementById('btn-record-download');
+  const btnRecordClear = document.getElementById('btn-record-clear');
+  const apiRecordCount = document.getElementById('api-record-count');
+
+  function renderRecorderState() {
+    chrome.storage.local.get(['ttk_record_mode', 'ttk_api_records'], (res) => {
+      const isOn = Boolean(res.ttk_record_mode);
+      const count = (res.ttk_api_records || []).length;
+      if (btnRecordToggle) {
+        btnRecordToggle.textContent = isOn ? '■ Stop Recording' : '● Start Recording';
+        btnRecordToggle.classList.toggle('btn-primary', isOn);
+        btnRecordToggle.classList.toggle('btn-secondary', !isOn);
+      }
+      if (apiRecordCount) {
+        apiRecordCount.textContent = `${count} calls${isOn ? ' · REC' : ''}`;
+      }
+    });
+  }
+
+  if (btnRecordToggle) {
+    btnRecordToggle.addEventListener('click', () => {
+      chrome.storage.local.get(['ttk_record_mode'], (res) => {
+        chrome.storage.local.set({ ttk_record_mode: !res.ttk_record_mode }, renderRecorderState);
+      });
+    });
+  }
+
+  if (btnRecordDownload) {
+    btnRecordDownload.addEventListener('click', () => {
+      chrome.storage.local.get(['ttk_api_records'], (res) => {
+        const records = res.ttk_api_records || [];
+        const blob = new Blob([JSON.stringify(records, null, 2)], { type: 'application/json' });
+        const blobUrl = URL.createObjectURL(blob);
+        const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+        chrome.downloads.download(
+          { url: blobUrl, filename: `ttk_api_records_${stamp}.json`, saveAs: false },
+          () => {
+            void chrome.runtime.lastError;
+            setTimeout(() => URL.revokeObjectURL(blobUrl), 10000);
+          }
+        );
+      });
+    });
+  }
+
+  if (btnRecordClear) {
+    btnRecordClear.addEventListener('click', () => {
+      chrome.runtime.sendMessage({ action: 'CLEAR_API_RECORDS' }, () => {
+        void chrome.runtime.lastError;
+        renderRecorderState();
+      });
+    });
+  }
+
+  renderRecorderState();
+
   // Listen for storage changes in real time
   chrome.storage.onChanged.addListener((changes, namespace) => {
+    if (namespace === 'local' && (changes.ttk_record_mode || changes.ttk_api_records)) {
+      renderRecorderState();
+    }
     if (namespace === 'local') {
       if (changes.ttk_seller_payload) {
         loadStoredData();
