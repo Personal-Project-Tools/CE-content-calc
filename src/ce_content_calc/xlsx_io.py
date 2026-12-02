@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import os
 import re
 import xml.etree.ElementTree as ET
 from xml.sax.saxutils import escape as xml_escape
@@ -82,26 +83,9 @@ def _extract_cell_text(cell_el: ET.Element, shared_strings: list[str]) -> str:
     return raw_val
 
 
-def read_xlsx_rows(file_path: Path) -> list[list[str]]:
-    """Parse rows of cell strings from the first worksheet of an .xlsx file."""
-    with zipfile.ZipFile(file_path, "r") as zf:
-        shared_strings = _load_shared_strings(zf)
-        names = zf.namelist()
-        if "xl/worksheets/sheet1.xml" in names:
-            sheet_name = "xl/worksheets/sheet1.xml"
-        else:
-            sheet_name = next(
-                (
-                    n
-                    for n in sorted(names)
-                    if n.lower().startswith("xl/worksheets/sheet") and n.lower().endswith(".xml")
-                ),
-                "",
-            )
-        if not sheet_name:
-            raise ValueError(f"No worksheet XML found in {file_path}")
-        root = ET.fromstring(zf.read(sheet_name))
-
+def _parse_sheet_xml_rows(sheet_xml_bytes: bytes, shared_strings: list[str]) -> list[list[str]]:
+    """Parse worksheet XML bytes into a list of cell-text rows."""
+    root = ET.fromstring(sheet_xml_bytes)
     sheet_data = next((ch for ch in root if _local_tag(ch.tag) == "sheetData"), None)
     if sheet_data is None:
         return []
@@ -128,6 +112,114 @@ def read_xlsx_rows(file_path: Path) -> list[list[str]]:
             parsed_rows.append([cell_map.get(i, "") for i in range(max_col + 1)])
 
     return parsed_rows
+
+
+def read_xlsx_rows(file_path: Path) -> list[list[str]]:
+    """Parse rows of cell strings from the first worksheet of an .xlsx file."""
+    with zipfile.ZipFile(file_path, "r") as zf:
+        shared_strings = _load_shared_strings(zf)
+        names = zf.namelist()
+        if "xl/worksheets/sheet1.xml" in names:
+            sheet_name = "xl/worksheets/sheet1.xml"
+        else:
+            sheet_name = next(
+                (
+                    n
+                    for n in sorted(names)
+                    if n.lower().startswith("xl/worksheets/sheet") and n.lower().endswith(".xml")
+                ),
+                "",
+            )
+        if not sheet_name:
+            raise ValueError(f"No worksheet XML found in {file_path}")
+        return _parse_sheet_xml_rows(zf.read(sheet_name), shared_strings)
+
+
+def read_results_xlsx(file_path: Path) -> dict[str, list[dict[str, object]]]:
+    """Read an existing multi-sheet tiktok_content_metrics.xlsx workbook back into results_by_date."""
+    if not file_path.exists():
+        return {}
+
+    results_by_date: dict[str, list[dict[str, object]]] = {}
+    with zipfile.ZipFile(file_path, "r") as zf:
+        names = set(zf.namelist())
+        if "xl/workbook.xml" not in names:
+            return {}
+
+        shared_strings = _load_shared_strings(zf)
+
+        rel_targets: dict[str, str] = {}
+        if "xl/_rels/workbook.xml.rels" in names:
+            rels_root = ET.fromstring(zf.read("xl/_rels/workbook.xml.rels"))
+            for rel in rels_root:
+                if _local_tag(rel.tag) != "Relationship":
+                    continue
+                rid = rel.attrib.get("Id", "")
+                target = rel.attrib.get("Target", "").lstrip("/")
+                if rid and target:
+                    rel_targets[rid] = target if target.startswith("xl/") else f"xl/{target}"
+
+        wb_root = ET.fromstring(zf.read("xl/workbook.xml"))
+        sheets_node = next((ch for ch in wb_root if _local_tag(ch.tag) == "sheets"), None)
+        if sheets_node is None:
+            return {}
+
+        for idx, sheet_el in enumerate(sheets_node, start=1):
+            if _local_tag(sheet_el.tag) != "sheet":
+                continue
+            sheet_name = str(sheet_el.attrib.get("name", "")).strip()
+            rid = next(
+                (val for attr, val in sheet_el.attrib.items() if _local_tag(attr) == "id"),
+                "",
+            )
+            target_path = rel_targets.get(rid, f"xl/worksheets/sheet{idx}.xml")
+            if target_path not in names:
+                continue
+
+            raw_rows = _parse_sheet_xml_rows(zf.read(target_path), shared_strings)
+            if len(raw_rows) <= 1:
+                continue
+
+            sheet_items: list[dict[str, object]] = []
+            for row in raw_rows[1:]:
+                if not row or not any(str(c).strip() for c in row):
+                    continue
+                client = str(row[0]).strip() if len(row) > 0 else ""
+                seller_id = str(row[1]).strip() if len(row) > 1 else ""
+                date_val = (str(row[2]).strip() if len(row) > 2 else "") or sheet_name
+                content_type = str(row[3]).strip() if len(row) > 3 else ""
+                if not seller_id and not content_type:
+                    continue
+                try:
+                    revenue = round(float(str(row[4]).strip() or "0"), 2) if len(row) > 4 else 0.0
+                except ValueError:
+                    revenue = 0.0
+                try:
+                    pi = int(round(float(str(row[5]).strip() or "0"))) if len(row) > 5 else 0
+                except ValueError:
+                    pi = 0
+                try:
+                    imp = int(round(float(str(row[6]).strip() or "0"))) if len(row) > 6 else 0
+                except ValueError:
+                    imp = 0
+
+                sheet_items.append(
+                    {
+                        "client": client,
+                        "seller_id": seller_id,
+                        "date": date_val,
+                        "content_type": content_type,
+                        "revenue": revenue,
+                        "product_impression": pi,
+                        "impression": imp,
+                    }
+                )
+
+            if sheet_items:
+                period_key = str(sheet_items[0]["date"] or sheet_name)
+                results_by_date.setdefault(period_key, []).extend(sheet_items)
+
+    return results_by_date
 
 
 def _clean_xml_text(value: object) -> str:
@@ -286,11 +378,21 @@ def write_results_xlsx(output_path: Path, results_by_date: dict[str, list[dict[s
         "</styleSheet>"
     )
 
-    with zipfile.ZipFile(output_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
-        zf.writestr("[Content_Types].xml", content_types_xml)
-        zf.writestr("_rels/.rels", root_rels_xml)
-        zf.writestr("xl/workbook.xml", workbook_xml)
-        zf.writestr("xl/_rels/workbook.xml.rels", workbook_rels_xml)
-        zf.writestr("xl/styles.xml", styles_xml)
-        for i, sheet in enumerate(sheets, start=1):
-            zf.writestr(f"xl/worksheets/sheet{i}.xml", sheet["xml"])
+    tmp_path = output_path.with_name(f"{output_path.name}.tmp")
+    try:
+        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.writestr("[Content_Types].xml", content_types_xml)
+            zf.writestr("_rels/.rels", root_rels_xml)
+            zf.writestr("xl/workbook.xml", workbook_xml)
+            zf.writestr("xl/_rels/workbook.xml.rels", workbook_rels_xml)
+            zf.writestr("xl/styles.xml", styles_xml)
+            for i, sheet in enumerate(sheets, start=1):
+                zf.writestr(f"xl/worksheets/sheet{i}.xml", sheet["xml"])
+        os.replace(tmp_path, output_path)
+    except Exception:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except OSError:
+                pass
+        raise

@@ -232,3 +232,36 @@ def collect_metrics_by_date(
         results_by_date[date_str] = date_rows
 
     return results_by_date
+
+
+def merge_results_by_date(
+    existing: dict[str, list[dict[str, object]]],
+    incoming: dict[str, list[dict[str, object]]],
+) -> dict[str, list[dict[str, object]]]:
+    """Merge incoming metrics into existing results_by_date, upserting by (client, seller_id, content_type)."""
+    merged_dates: dict[str, dict[tuple[str, str, str], dict[str, object]]] = defaultdict(dict)
+
+    for source in (existing, incoming):
+        for date_str, rows in (source or {}).items():
+            for row in rows:
+                key = (
+                    str(row.get("client", "")).strip().lower(),
+                    str(row.get("seller_id", "")).strip().lower(),
+                    str(row.get("content_type", "")).strip().lower(),
+                )
+                merged_dates[date_str][key] = dict(row)
+
+    result: dict[str, list[dict[str, object]]] = {}
+    for date_str in sorted(merged_dates.keys()):
+        rows = list(merged_dates[date_str].values())
+        rows.sort(
+            key=lambda r: (
+                str(r.get("client", "")).lower(),
+                str(r.get("seller_id", "")).lower(),
+                0 if "live" in str(r.get("content_type", "")).lower() else 1,
+                str(r.get("content_type", "")).lower(),
+            )
+        )
+        result[date_str] = rows
+
+    return result

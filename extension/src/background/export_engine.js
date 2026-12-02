@@ -817,11 +817,22 @@
       activeAbortController = null;
     }
 
+    let shouldAutoCalculate = false;
     if (currentJob) {
       currentJob.running = false;
       currentJob.finishedAt = Date.now();
       recomputeJobSummary();
       persistJobState(true);
+      shouldAutoCalculate = !signal.aborted && (currentJob.summary?.done || 0) > 0;
+    }
+
+    if (shouldAutoCalculate && typeof globalScope.TTKRunAutoCalculate === 'function') {
+      await sleep(450);
+      try {
+        await globalScope.TTKRunAutoCalculate({ deleteRaw: true });
+      } catch {
+        // Error state is already persisted by TTKRunAutoCalculate
+      }
     }
   }
 

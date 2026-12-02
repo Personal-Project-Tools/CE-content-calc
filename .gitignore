@@ -21,8 +21,10 @@ config/sheet_config.yaml
 config/sheet*.yaml
 !config/*.example.yaml
 config/seller_list.xlsx
+config/native_host_manifest.json
 extension/config
 extension/config/
+ttk_api_records_*.json
 
 # Runtime downloaded raw files & generated Excel outputs
 data/raw_file/*

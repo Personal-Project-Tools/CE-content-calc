@@ -86,7 +86,7 @@ if (!('CommandEvent' in window)) {
 // --- Extension Popup State & Logic ---
 
 document.addEventListener('DOMContentLoaded', () => {
-  const EXPECTED_BG_VERSION = '3.1.0';
+  const EXPECTED_BG_VERSION = '3.2.0';
 
   const statusBadge = document.getElementById('connection-status');
   const statusText = document.getElementById('status-text');
@@ -129,6 +129,11 @@ document.addEventListener('DOMContentLoaded', () => {
   const progressSummary = document.getElementById('progress-summary');
   const progressBarFill = document.getElementById('progress-bar-fill');
   const progressList = document.getElementById('progress-list');
+
+  const btnCalcNow = document.getElementById('btn-calc-now');
+  const calcStatusBanner = document.getElementById('calc-status-banner');
+  const calcResultsList = document.getElementById('calc-results-list');
+  const calcMetaNote = document.getElementById('calc-meta-note');
 
   const btnRefresh = document.getElementById('btn-refresh');
   const btnClear = document.getElementById('btn-clear');
@@ -726,10 +731,170 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   });
 
+  function formatBytes(bytes) {
+    const n = Number(bytes) || 0;
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function formatRevenue(val) {
+    const n = Number(val) || 0;
+    return n.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  }
+
+  function formatInt(val) {
+    return (Math.round(Number(val) || 0)).toLocaleString();
+  }
+
+  function renderCalcState(state) {
+    if (!calcStatusBanner || !calcResultsList || !calcMetaNote) return;
+
+    if (!state) {
+      calcStatusBanner.classList.add('hidden');
+      calcResultsList.classList.add('hidden');
+      calcMetaNote.classList.add('hidden');
+      if (btnCalcNow) btnCalcNow.disabled = false;
+      return;
+    }
+
+    const isRunning = state.status === 'running';
+    if (btnCalcNow) btnCalcNow.disabled = isRunning;
+
+    // Status banner
+    calcStatusBanner.classList.remove('hidden', 'is-done', 'is-warning', 'is-error');
+    if (isRunning) {
+      calcStatusBanner.textContent = `⏳ ${state.message || 'Calculating & updating Excel...'}`;
+    } else if (state.status === 'done') {
+      calcStatusBanner.classList.add('is-done');
+      if (state.empty) {
+        calcStatusBanner.textContent = `ℹ️ ${state.message || 'No raw files pending calculation.'}`;
+      } else {
+        const cleanedInfo =
+          state.deletedFiles > 0
+            ? ` · Cleaned ${state.deletedFiles} raw (${formatBytes(state.freedBytes)})`
+            : '';
+        calcStatusBanner.textContent = `✓ Saved to Excel${cleanedInfo}`;
+      }
+    } else if (state.status === 'locked') {
+      calcStatusBanner.classList.add('is-warning');
+      calcStatusBanner.textContent = `⚠️ ${state.error}`;
+    } else {
+      calcStatusBanner.classList.add('is-error');
+      calcStatusBanner.textContent = `❌ ${state.error || 'Calculation error'}`;
+    }
+
+    // Metrics table grouped by date -> seller -> LIVE & Video
+    const resultsMap = state.newResults || {};
+    const dates = Object.keys(resultsMap).sort().reverse();
+    if (dates.length === 0) {
+      calcResultsList.classList.add('hidden');
+      calcResultsList.textContent = '';
+    } else {
+      calcResultsList.classList.remove('hidden');
+      calcResultsList.textContent = '';
+
+      for (const dateStr of dates) {
+        const rows = resultsMap[dateStr] || [];
+        if (rows.length === 0) continue;
+
+        const dateBlock = document.createElement('div');
+        dateBlock.className = 'calc-date-block';
+
+        const dateHdr = document.createElement('div');
+        dateHdr.className = 'calc-date-header';
+        dateHdr.textContent = `📅 ${dateStr}`;
+        dateBlock.append(dateHdr);
+
+        // Group rows by seller_id
+        const bySeller = new Map();
+        for (const r of rows) {
+          const key = `${r.client || ''}||${r.seller_id || ''}`;
+          let arr = bySeller.get(key);
+          if (!arr) {
+            arr = [];
+            bySeller.set(key, arr);
+          }
+          arr.push(r);
+        }
+
+        for (const sellerRows of bySeller.values()) {
+          const first = sellerRows[0];
+          const sellerBlock = document.createElement('div');
+          sellerBlock.className = 'calc-seller-block';
+
+          const sellerName = document.createElement('div');
+          sellerName.className = 'calc-seller-name';
+          sellerName.textContent = first.seller_id || first.client || 'Unknown Seller';
+          sellerName.title = sellerName.textContent;
+          sellerBlock.append(sellerName);
+
+          for (const r of sellerRows) {
+            const isLive = String(r.content_type || '').toLowerCase().includes('live');
+            const mRow = document.createElement('div');
+            mRow.className = 'calc-metric-row';
+
+            const tag = document.createElement('span');
+            tag.className = `calc-type-tag ${isLive ? 'calc-type-live' : 'calc-type-video'}`;
+            tag.textContent = isLive ? 'LIVE' : 'VIDEO';
+
+            const makeCell = (k, v) => {
+              const cell = document.createElement('div');
+              cell.className = 'calc-metric-cell';
+              const kEl = document.createElement('span');
+              kEl.className = 'calc-metric-k';
+              kEl.textContent = k;
+              const vEl = document.createElement('span');
+              vEl.className = 'calc-metric-v';
+              vEl.textContent = v;
+              vEl.title = v;
+              cell.append(kEl, vEl);
+              return cell;
+            };
+
+            mRow.append(
+              tag,
+              makeCell('GMV', formatRevenue(r.revenue)),
+              makeCell('Prod Imp', formatInt(r.product_impression)),
+              makeCell('Imp', formatInt(r.impression))
+            );
+            sellerBlock.append(mRow);
+          }
+
+          dateBlock.append(sellerBlock);
+        }
+
+        calcResultsList.append(dateBlock);
+      }
+    }
+
+    if (state.status === 'done' && !state.empty && state.outputFile) {
+      calcMetaNote.classList.remove('hidden');
+      calcMetaNote.textContent = `Excel: tiktok_content_metrics.xlsx (${state.totalSheets || 1} sheet${(state.totalSheets || 1) > 1 ? 's' : ''})`;
+      calcMetaNote.title = state.outputFile;
+    } else {
+      calcMetaNote.classList.add('hidden');
+    }
+  }
+
+  function loadCalcState() {
+    chrome.storage.local.get(['ttk_calc_state'], (res) => {
+      renderCalcState(res.ttk_calc_state || null);
+    });
+  }
+
+  btnCalcNow?.addEventListener('click', () => {
+    btnCalcNow.disabled = true;
+    chrome.runtime.sendMessage({ action: 'RUN_CALCULATE_AND_CLEANUP', deleteRaw: true }, () => {
+      void chrome.runtime.lastError;
+    });
+  });
+
   btnClear?.addEventListener('click', () => {
     chrome.runtime.sendMessage({ action: 'CLEAR_SELLER_DATA' }, () => {
       void chrome.runtime.lastError;
       renderJobProgress(null);
+      renderCalcState(null);
       renderLog('');
       showEmptyState();
     });
@@ -758,6 +923,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // Initial load
   loadStoredPeriodConfig();
   loadJobState();
+  loadCalcState();
 
   chrome.tabs.query({ active: true, currentWindow: true }, (tabs) => {
     const activeTab = tabs[0];
@@ -781,6 +947,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (changes.ttk_export_job) {
       renderJobProgress(changes.ttk_export_job.newValue || null);
+    }
+    if (changes.ttk_calc_state) {
+      renderCalcState(changes.ttk_calc_state.newValue || null);
     }
   });
 });
