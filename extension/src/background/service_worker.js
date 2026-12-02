@@ -1,6 +1,7 @@
 importScripts('export_engine.js');
 
-const BG_VERSION = '3.1.0';
+const BG_VERSION = '3.2.0';
+const NATIVE_HOST_NAME = 'com.ce_content_calc.host';
 
 const TIKTOK_DOMAIN_KEYWORDS = [
   'tiktok',
@@ -176,7 +177,7 @@ async function fetchSheetClientMappingFromGoogle() {
   const sheetYamlUrl = chrome.runtime.getURL('config/sheet.yaml');
   const yamlRes = await fetch(sheetYamlUrl, { cache: 'no-store' });
   if (!yamlRes.ok) {
-    throw new Error('Could not read extension/config/sheet.yaml (run setup-reports-junction.bat)');
+    throw new Error('Could not read extension/config/sheet.yaml (run scripts/setup.bat)');
   }
   const cfg = parseSheetYamlText(await yamlRes.text());
 
@@ -437,6 +438,94 @@ if (chrome.downloads && chrome.downloads.onChanged) {
     self.TTKExportEngine.handleDownloadChanged(delta);
   });
 }
+
+function runNativeCalculateAndCleanup({ deleteRaw = true } = {}) {
+  const runningState = {
+    status: 'running',
+    message: 'Calculating metrics, updating Excel & cleaning raw files...',
+    updatedAt: Date.now()
+  };
+  chrome.storage.local.set({ ttk_calc_state: runningState });
+
+  return new Promise((resolve) => {
+    if (!chrome.runtime?.sendNativeMessage) {
+      const errState = {
+        status: 'error',
+        needsSetup: true,
+        error: 'Native Messaging API unavailable. Please reload the extension.',
+        updatedAt: Date.now()
+      };
+      chrome.storage.local.set({ ttk_calc_state: errState });
+      resolve(errState);
+      return;
+    }
+
+    chrome.runtime.sendNativeMessage(
+      NATIVE_HOST_NAME,
+      { action: 'CALCULATE_AND_CLEANUP', deleteRaw: Boolean(deleteRaw) },
+      (res) => {
+        const lastErr = chrome.runtime.lastError;
+        if (lastErr || !res) {
+          const msg = lastErr?.message || 'Native host did not respond.';
+          const needsSetup =
+            /not found|specified native messaging host|forbidden/i.test(msg);
+          const errState = {
+            status: 'error',
+            needsSetup,
+            error: needsSetup
+              ? 'Native host not registered. Run scripts/setup.bat once to enable auto-calculate & cleanup.'
+              : msg,
+            updatedAt: Date.now()
+          };
+          chrome.storage.local.set({ ttk_calc_state: errState });
+          resolve(errState);
+          return;
+        }
+
+        if (res.locked) {
+          const lockedState = {
+            status: 'locked',
+            newResults: res.new_results || {},
+            outputFile: res.output_file || '',
+            error: res.error || 'Please close tiktok_content_metrics.xlsx and try again.',
+            updatedAt: Date.now()
+          };
+          chrome.storage.local.set({ ttk_calc_state: lockedState });
+          resolve(lockedState);
+          return;
+        }
+
+        if (!res.ok) {
+          const errState = {
+            status: 'error',
+            needsSetup: false,
+            error: res.error || 'Calculation failed.',
+            updatedAt: Date.now()
+          };
+          chrome.storage.local.set({ ttk_calc_state: errState });
+          resolve(errState);
+          return;
+        }
+
+        const doneState = {
+          status: 'done',
+          empty: Boolean(res.empty),
+          newResults: res.new_results || {},
+          totalSheets: res.total_sheets || 0,
+          outputFile: res.output_file || '',
+          deletedFiles: res.deleted_files || 0,
+          freedBytes: res.freed_bytes || 0,
+          message: res.message || '',
+          updatedAt: Date.now()
+        };
+        chrome.storage.local.set({ ttk_calc_state: doneState });
+        resolve(doneState);
+      }
+    );
+  });
+}
+
+self.TTKRunAutoCalculate = runNativeCalculateAndCleanup;
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === 'SAVE_SELLER_DATA') {
@@ -745,11 +834,18 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return true;
   }
 
+  if (message.action === 'RUN_CALCULATE_AND_CLEANUP') {
+    runNativeCalculateAndCleanup({
+      deleteRaw: message.deleteRaw !== false
+    }).then((state) => sendResponse({ ok: state.status === 'done', state }));
+    return true;
+  }
+
   if (message.action === 'CLEAR_SELLER_DATA') {
     cachedSellerPayload = null;
     self.TTKExportEngine.clearJobState();
     chrome.storage.local.remove(
-      ['ttk_seller_payload', 'ttk_last_updated', 'ttk_export_job'],
+      ['ttk_seller_payload', 'ttk_last_updated', 'ttk_export_job', 'ttk_calc_state'],
       () => {
         chrome.action.setBadgeText({ text: '' });
         sendResponse({ success: true });

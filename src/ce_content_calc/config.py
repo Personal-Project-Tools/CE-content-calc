@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 
@@ -9,10 +10,10 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 CONFIG_DIR = PROJECT_ROOT / "config"
 DATA_DIR = PROJECT_ROOT / "data"
 
-DEFAULT_RAW_FILE_DIR = DATA_DIR / "raw_file"
-DEFAULT_DAILY_RAW_DIR = DEFAULT_RAW_FILE_DIR / "Daily"
-DEFAULT_MONTHLY_RAW_DIR = DEFAULT_RAW_FILE_DIR / "Monthly"
-DEFAULT_REPORTS_DIR = DEFAULT_RAW_FILE_DIR
+# Temporary staging folder where Chrome downloads raw .xlsx files before auto-calculation & cleanup
+DEFAULT_STAGING_DIR = Path(
+    os.environ.get("CE_STAGING_DIR") or (Path.home() / "Downloads" / "CE-Reports")
+)
 DEFAULT_RESULTS_DIR = DATA_DIR / "reports"
 DEFAULT_OUTPUT_FILE = DEFAULT_RESULTS_DIR / "tiktok_content_metrics.xlsx"
 DEFAULT_SHEET_CONFIG_FILE = CONFIG_DIR / "sheet.yaml"
