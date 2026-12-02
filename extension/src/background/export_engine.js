@@ -83,10 +83,12 @@
   };
 
   const SCOPE_REPORT_KEYS = {
-    all: ['live_linked', 'live_affiliate', 'video_linked', 'video_affiliate'],
+    all: ['live_linked', 'video_linked', 'live_affiliate', 'video_affiliate'],
     live: ['live_linked', 'live_affiliate'],
     video: ['video_linked', 'video_affiliate']
   };
+  const MAX_STATUS3_RETRIES = 2;
+  const SAME_GROUP_COOLDOWN_MS = 1000;
 
   // Track API-initiated downloads so onDeterminingFilename routes them deterministically
   const pendingDownloadFilenameByUrl = new Map();
@@ -364,7 +366,9 @@
         return matched;
       }
       if (matched.status === 3 || matched.status === 4) {
-        throw new Error(`TikTok export failed (status ${matched.status})`);
+        const err = new Error(`TikTok export failed (status ${matched.status})`);
+        err.retryableTikTokStatus = matched.status === 3;
+        throw err;
       }
     }
   }
@@ -592,7 +596,7 @@
                   feature_type: reportDef.featureType
                 },
                 list_control: {
-                  pagination: { size: Math.max(reportDef.minPageSize, totalRows), page: 0 },
+                  pagination: { size: totalRows, page: 0 },
                   rules: [{ direction: 2, field: 'LIVE_LIST_START_TIMESTAMP' }]
                 },
                 time_selector: { period: 10, granularity: 1 },
@@ -770,15 +774,50 @@
     activeAbortController = controller;
     const signal = controller.signal;
 
-    let cursor = 0;
+    // Group-serialized scheduler: never run 2 LIVE exports or 2 Video exports at the same second
+    // (runs up to 1 LIVE + 1 Video concurrently across distinct TikTok backend services).
+    const pendingTasks = [...tasksToRun];
+    const activeGroups = new Set();
 
-    async function worker() {
-      while (cursor < tasksToRun.length) {
-        if (signal.aborted) break;
-        const task = tasksToRun[cursor++];
-        if (!task) break;
+    async function runWithStatus3Retry(task) {
+      for (let attempt = 0; attempt <= MAX_STATUS3_RETRIES; attempt++) {
         try {
           await runSingleReportTask(tabId, origin, periodConfig, task, signal);
+          return;
+        } catch (err) {
+          if (signal.aborted || !err?.retryableTikTokStatus || attempt >= MAX_STATUS3_RETRIES) {
+            throw err;
+          }
+          const nextNum = attempt + 1;
+          updateTask(task, {
+            status: 'exporting',
+            message: `Server timeout (s3), retry ${nextNum}/${MAX_STATUS3_RETRIES}...`
+          });
+          await sleep(4000, signal);
+        }
+      }
+    }
+
+    async function worker() {
+      while (!signal.aborted) {
+        const nextIdx = pendingTasks.findIndex((t) => {
+          const grp = REPORT_DEFS[t.reportKey]?.group || 'other';
+          return !activeGroups.has(grp);
+        });
+
+        if (nextIdx === -1) {
+          if (pendingTasks.length === 0) break;
+          // Another worker is currently running the same group (e.g., LIVE-only batch); wait briefly
+          await sleep(300, signal).catch(() => {});
+          continue;
+        }
+
+        const [task] = pendingTasks.splice(nextIdx, 1);
+        const grp = REPORT_DEFS[task.reportKey]?.group || 'other';
+        activeGroups.add(grp);
+
+        try {
+          await runWithStatus3Retry(task);
         } catch (err) {
           if (signal.aborted) {
             updateTask(task, {
@@ -794,6 +833,11 @@
               finishedAt: Date.now()
             });
           }
+        } finally {
+          if (!signal.aborted && pendingTasks.some((t) => (REPORT_DEFS[t.reportKey]?.group || 'other') === grp)) {
+            await sleep(SAME_GROUP_COOLDOWN_MS, signal).catch(() => {});
+          }
+          activeGroups.delete(grp);
         }
       }
     }
