@@ -153,11 +153,10 @@ class NativePipelineTests(unittest.TestCase):
             self.assertTrue(res["ok"])
             self.assertEqual(res["deleted_files"], 1)
             self.assertEqual(res["total_sheets"], 2)
-            # Raw file and empty date/seller folders removed, but Daily/ and Monthly/ preserved
+            # Raw file and empty subdirectories removed, while staging root stays intact
             self.assertFalse((seller_dir / "1_LIVE_Linked.xlsx").exists())
             self.assertFalse((daily_dir / "2026-11-29").exists())
-            self.assertTrue(daily_dir.exists())
-            self.assertTrue(monthly_dir.exists())
+            self.assertTrue(raw_dir.exists())
 
             # Merged workbook contains both 2026-11-28 and 2026-11-29
             final_wb = read_results_xlsx(out_path)

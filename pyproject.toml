@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "ce-content-calc"
-version = "0.2.0"
-description = "TikTok Shop LIVE & Video report downloader (MV3 Chrome Extension) and metrics calculator."
+version = "3.2.0"
+description = "TikTok Shop LIVE & Video API exporter (MV3 Chrome Extension) with automated metrics calculation."
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [
@@ -15,8 +15,7 @@ dependencies = [
 ]
 
 [project.scripts]
-ce-calculate = "ce_content_calc.cli:main_calculate"
-ce-delete = "ce_content_calc.cli:main_delete"
+ce-calculate = "ce_content_calc.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -26,15 +26,7 @@ extension/config
 extension/config/
 ttk_api_records_*.json
 
-# Runtime downloaded raw files & generated Excel outputs
-data/raw_file/*
-!data/raw_file/.gitkeep
-!data/raw_file/Daily/
-data/raw_file/Daily/*
-!data/raw_file/Daily/.gitkeep
-!data/raw_file/Monthly/
-data/raw_file/Monthly/*
-!data/raw_file/Monthly/.gitkeep
+# Generated Excel report outputs
 data/reports/*
 !data/reports/.gitkeep
 

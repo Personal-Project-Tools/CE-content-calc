@@ -14,8 +14,8 @@ from ce_content_calc.calculator import (
 )
 from ce_content_calc.config import (
     DEFAULT_OUTPUT_FILE,
-    DEFAULT_REPORTS_DIR,
     DEFAULT_SHEET_CONFIG_FILE,
+    DEFAULT_STAGING_DIR,
 )
 from ce_content_calc.seller_mapping import load_seller_mapping_from_sheet
 from ce_content_calc.xlsx_io import read_results_xlsx, write_results_xlsx
@@ -32,15 +32,11 @@ def _find_processed_raw_files(reports_dir: Path) -> list[Path]:
     return sorted(found)
 
 
-def _cleanup_raw_files(raw_files: list[Path], reports_dir: Path) -> tuple[int, int]:
-    """Delete processed raw .xlsx files and prune empty seller/period subdirectories safely."""
+def _cleanup_raw_files(raw_files: list[Path], staging_dir: Path) -> tuple[int, int]:
+    """Delete processed temporary raw .xlsx files and prune empty subdirectories safely."""
     deleted_files = 0
     freed_bytes = 0
-    protected_dirs = {
-        reports_dir.resolve(),
-        (reports_dir / "Daily").resolve(),
-        (reports_dir / "Monthly").resolve(),
-    }
+    staging_resolved = staging_dir.resolve()
 
     candidate_dirs: set[Path] = set()
     for file_path in raw_files:
@@ -49,19 +45,17 @@ def _cleanup_raw_files(raw_files: list[Path], reports_dir: Path) -> tuple[int, i
             file_path.unlink(missing_ok=True)
             deleted_files += 1
             freed_bytes += size
-            candidate_dirs.add(file_path.parent)
-            if file_path.parent.parent != reports_dir:
-                candidate_dirs.add(file_path.parent.parent)
+            parent = file_path.parent
+            while parent.resolve() != staging_resolved and staging_resolved in parent.resolve().parents:
+                candidate_dirs.add(parent)
+                parent = parent.parent
         except OSError:
             continue
 
-    # Prune deepest empty directories first while preserving Daily/, Monthly/, and .gitkeep
+    # Prune deepest empty subdirectories inside staging_dir (keeps staging_dir root clean)
     for directory in sorted(candidate_dirs, key=lambda p: len(p.parts), reverse=True):
         try:
-            resolved = directory.resolve()
-            if resolved in protected_dirs or not directory.exists():
-                continue
-            if not any(directory.iterdir()):
+            if directory.exists() and not any(directory.iterdir()):
                 directory.rmdir()
         except OSError:
             continue
@@ -70,7 +64,7 @@ def _cleanup_raw_files(raw_files: list[Path], reports_dir: Path) -> tuple[int, i
 
 
 def run_calculate_and_cleanup(
-    reports_dir: Path = DEFAULT_REPORTS_DIR,
+    reports_dir: Path = DEFAULT_STAGING_DIR,
     output_path: Path = DEFAULT_OUTPUT_FILE,
     sheet_config: Path = DEFAULT_SHEET_CONFIG_FILE,
     delete_raw: bool = True,

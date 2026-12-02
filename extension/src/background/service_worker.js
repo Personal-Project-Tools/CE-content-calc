@@ -177,7 +177,7 @@ async function fetchSheetClientMappingFromGoogle() {
   const sheetYamlUrl = chrome.runtime.getURL('config/sheet.yaml');
   const yamlRes = await fetch(sheetYamlUrl, { cache: 'no-store' });
   if (!yamlRes.ok) {
-    throw new Error('Could not read extension/config/sheet.yaml (run setup-reports-junction.bat)');
+    throw new Error('Could not read extension/config/sheet.yaml (run scripts/setup.bat)');
   }
   const cfg = parseSheetYamlText(await yamlRes.text());
 
@@ -473,7 +473,7 @@ function runNativeCalculateAndCleanup({ deleteRaw = true } = {}) {
             status: 'error',
             needsSetup,
             error: needsSetup
-              ? 'Native host not registered. Run scripts/setup-reports-junction.bat once to enable auto-calculate & cleanup.'
+              ? 'Native host not registered. Run scripts/setup.bat once to enable auto-calculate & cleanup.'
               : msg,
             updatedAt: Date.now()
           };
