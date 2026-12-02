@@ -439,7 +439,13 @@ if (chrome.downloads && chrome.downloads.onChanged) {
   });
 }
 
+let inflightCalcPromise = null;
+
 function runNativeCalculateAndCleanup({ deleteRaw = true } = {}) {
+  if (inflightCalcPromise) {
+    return inflightCalcPromise;
+  }
+
   const runningState = {
     status: 'running',
     message: 'Calculating metrics, updating Excel & cleaning raw files...',
@@ -447,7 +453,7 @@ function runNativeCalculateAndCleanup({ deleteRaw = true } = {}) {
   };
   chrome.storage.local.set({ ttk_calc_state: runningState });
 
-  return new Promise((resolve) => {
+  inflightCalcPromise = new Promise((resolve) => {
     if (!chrome.runtime?.sendNativeMessage) {
       const errState = {
         status: 'error',
@@ -522,7 +528,11 @@ function runNativeCalculateAndCleanup({ deleteRaw = true } = {}) {
         resolve(doneState);
       }
     );
+  }).finally(() => {
+    inflightCalcPromise = null;
   });
+
+  return inflightCalcPromise;
 }
 
 self.TTKRunAutoCalculate = runNativeCalculateAndCleanup;

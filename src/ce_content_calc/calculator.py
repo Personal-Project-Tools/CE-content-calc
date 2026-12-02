@@ -167,18 +167,30 @@ def _scan_period_directory(
     grouped: dict[str, dict[tuple[str, str], dict[str, dict[str, float]]]],
 ) -> None:
     """Scan a single {date_or_month}/{seller_id}/*.xlsx directory (plus legacy flat files)."""
-    for seller_dir in sorted(sub for sub in period_dir.iterdir() if sub.is_dir()):
-        sub_xlsx = sorted(
-            f
-            for f in seller_dir.iterdir()
-            if f.is_file() and classify_report_filename(f.name) is not None
-        )
+    if not period_dir.exists():
+        return
+    try:
+        children = sorted(period_dir.iterdir())
+    except FileNotFoundError:
+        return
+
+    for seller_dir in children:
+        if not seller_dir.is_dir():
+            continue
+        try:
+            sub_xlsx = sorted(
+                f
+                for f in seller_dir.iterdir()
+                if f.is_file() and classify_report_filename(f.name) is not None
+            )
+        except FileNotFoundError:
+            continue
         _accumulate_seller_folder(period_dir.name, seller_dir.name, sub_xlsx, mapping, grouped)
 
     # Backward compatibility: legacy 2-level {seller_id}_{date}/*.xlsx
-    direct_xlsx = sorted(
-        f for f in period_dir.iterdir() if f.is_file() and classify_report_filename(f.name) is not None
-    )
+    direct_xlsx = [
+        f for f in children if f.is_file() and classify_report_filename(f.name) is not None
+    ]
     if direct_xlsx:
         raw_seller_id, date_str = parse_folder_name(period_dir.name)
         _accumulate_seller_folder(date_str, raw_seller_id, direct_xlsx, mapping, grouped)

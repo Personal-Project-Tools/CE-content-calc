@@ -22,13 +22,16 @@ from ce_content_calc.xlsx_io import read_results_xlsx, write_results_xlsx
 
 
 def _find_processed_raw_files(reports_dir: Path) -> list[Path]:
-    """Return all raw report .xlsx files under data/raw_file/."""
+    """Return all raw report .xlsx files under the staging directory."""
     if not reports_dir.exists():
         return []
     found: list[Path] = []
-    for path in reports_dir.rglob("*.xlsx"):
-        if path.is_file() and classify_report_filename(path.name) is not None:
-            found.append(path)
+    try:
+        for path in reports_dir.rglob("*.xlsx"):
+            if path.is_file() and classify_report_filename(path.name) is not None:
+                found.append(path)
+    except OSError:
+        return []
     return sorted(found)
 
 
