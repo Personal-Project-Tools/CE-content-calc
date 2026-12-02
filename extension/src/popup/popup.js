@@ -131,7 +131,6 @@ document.addEventListener('DOMContentLoaded', () => {
   const progressList = document.getElementById('progress-list');
 
   const btnCalcNow = document.getElementById('btn-calc-now');
-  const btnCopyTable = document.getElementById('btn-copy-table');
   const btnCopyRows = document.getElementById('btn-copy-rows');
   const calcStatusBanner = document.getElementById('calc-status-banner');
   const calcResultsList = document.getElementById('calc-results-list');
@@ -752,7 +751,6 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   const CALC_COLUMNS = [
-    'Clients',
     'Seller ID',
     'Date',
     'Content Type',
@@ -765,15 +763,11 @@ document.addEventListener('DOMContentLoaded', () => {
     return String(val ?? '').replace(/[\t\r\n]+/g, ' ').trim();
   }
 
-  function buildCalcTsv(rows, includeHeader = true) {
+  function buildCalcTsv(rows) {
     const lines = [];
-    if (includeHeader) {
-      lines.push(CALC_COLUMNS.join('\t'));
-    }
     for (const r of rows) {
       lines.push(
         [
-          sanitizeTsvCell(r.client),
           sanitizeTsvCell(r.seller_id),
           sanitizeTsvCell(r.date),
           sanitizeTsvCell(r.content_type),
@@ -786,9 +780,9 @@ document.addEventListener('DOMContentLoaded', () => {
     return lines.join('\n');
   }
 
-  async function copyCalcTsv(button, includeHeader) {
+  async function copyCalcTsv(button) {
     if (!latestCalcRows.length) return;
-    const tsv = buildCalcTsv(latestCalcRows, includeHeader);
+    const tsv = buildCalcTsv(latestCalcRows);
     let ok = false;
     try {
       await navigator.clipboard.writeText(tsv);
@@ -819,7 +813,6 @@ document.addEventListener('DOMContentLoaded', () => {
       calcStatusBanner.classList.add('hidden');
       calcResultsList.classList.add('hidden');
       calcMetaNote.classList.add('hidden');
-      btnCopyTable?.classList.add('hidden');
       btnCopyRows?.classList.add('hidden');
       if (btnCalcNow) btnCalcNow.disabled = false;
       return;
@@ -863,7 +856,6 @@ document.addEventListener('DOMContentLoaded', () => {
     latestCalcRows = flatRows;
 
     const hasRows = flatRows.length > 0;
-    btnCopyTable?.classList.toggle('hidden', !hasRows);
     btnCopyRows?.classList.toggle('hidden', !hasRows);
 
     if (!hasRows) {
@@ -881,7 +873,7 @@ document.addEventListener('DOMContentLoaded', () => {
       CALC_COLUMNS.forEach((col, idx) => {
         const th = document.createElement('th');
         th.textContent = col;
-        if (idx >= 4) th.className = 'num';
+        if (idx >= 3) th.className = 'num';
         hdrRow.append(th);
       });
       thead.append(hdrRow);
@@ -891,7 +883,6 @@ document.addEventListener('DOMContentLoaded', () => {
       for (const r of flatRows) {
         const tr = document.createElement('tr');
         const cells = [
-          { val: r.client || '', cls: '' },
           { val: r.seller_id || '', cls: 'mono' },
           { val: r.date || '', cls: 'mono' },
           { val: r.content_type || '', cls: '' },
@@ -926,8 +917,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
   }
 
-  btnCopyTable?.addEventListener('click', () => copyCalcTsv(btnCopyTable, true));
-  btnCopyRows?.addEventListener('click', () => copyCalcTsv(btnCopyRows, false));
+  btnCopyRows?.addEventListener('click', () => copyCalcTsv(btnCopyRows));
 
   btnCalcNow?.addEventListener('click', () => {
     btnCalcNow.disabled = true;
