@@ -131,9 +131,13 @@ document.addEventListener('DOMContentLoaded', () => {
   const progressList = document.getElementById('progress-list');
 
   const btnCalcNow = document.getElementById('btn-calc-now');
+  const btnCopyTable = document.getElementById('btn-copy-table');
+  const btnCopyRows = document.getElementById('btn-copy-rows');
   const calcStatusBanner = document.getElementById('calc-status-banner');
   const calcResultsList = document.getElementById('calc-results-list');
   const calcMetaNote = document.getElementById('calc-meta-note');
+
+  let latestCalcRows = [];
 
   const btnRefresh = document.getElementById('btn-refresh');
   const btnClear = document.getElementById('btn-clear');
@@ -747,13 +751,76 @@ document.addEventListener('DOMContentLoaded', () => {
     return (Math.round(Number(val) || 0)).toLocaleString();
   }
 
+  const CALC_COLUMNS = [
+    'Clients',
+    'Seller ID',
+    'Date',
+    'Content Type',
+    'revenue',
+    'product_impression',
+    'impression'
+  ];
+
+  function sanitizeTsvCell(val) {
+    return String(val ?? '').replace(/[\t\r\n]+/g, ' ').trim();
+  }
+
+  function buildCalcTsv(rows, includeHeader = true) {
+    const lines = [];
+    if (includeHeader) {
+      lines.push(CALC_COLUMNS.join('\t'));
+    }
+    for (const r of rows) {
+      lines.push(
+        [
+          sanitizeTsvCell(r.client),
+          sanitizeTsvCell(r.seller_id),
+          sanitizeTsvCell(r.date),
+          sanitizeTsvCell(r.content_type),
+          (Number(r.revenue) || 0).toFixed(2),
+          String(Math.round(Number(r.product_impression) || 0)),
+          String(Math.round(Number(r.impression) || 0))
+        ].join('\t')
+      );
+    }
+    return lines.join('\n');
+  }
+
+  async function copyCalcTsv(button, includeHeader) {
+    if (!latestCalcRows.length) return;
+    const tsv = buildCalcTsv(latestCalcRows, includeHeader);
+    let ok = false;
+    try {
+      await navigator.clipboard.writeText(tsv);
+      ok = true;
+    } catch {
+      ok = legacyCopy(tsv);
+    }
+    if (!button) return;
+    const origText = button.dataset.origText || button.textContent;
+    button.dataset.origText = origText;
+    button.textContent = ok ? '✓ Copied!' : 'Copy failed';
+    button.classList.toggle('is-copied', ok);
+    clearTimeout(timers.get(button));
+    timers.set(
+      button,
+      setTimeout(() => {
+        button.textContent = origText;
+        button.classList.remove('is-copied');
+      }, 1800)
+    );
+  }
+
   function renderCalcState(state) {
     if (!calcStatusBanner || !calcResultsList || !calcMetaNote) return;
 
     if (!state) {
+      latestCalcRows = [];
       calcStatusBanner.classList.add('hidden');
       calcResultsList.classList.add('hidden');
       calcMetaNote.classList.add('hidden');
+      btnCopyTable?.classList.add('hidden');
+      btnCopyRows?.classList.add('hidden');
       if (btnCalcNow) btnCalcNow.disabled = false;
       return;
     }
@@ -784,93 +851,69 @@ document.addEventListener('DOMContentLoaded', () => {
       calcStatusBanner.textContent = `❌ ${state.error || 'Calculation error'}`;
     }
 
-    // Metrics table grouped by date -> seller -> LIVE & Video
+    // Flatten rows in exact Excel column order (sorted by date)
     const resultsMap = state.newResults || {};
-    const dates = Object.keys(resultsMap).sort().reverse();
-    if (dates.length === 0) {
+    const dates = Object.keys(resultsMap).sort();
+    const flatRows = [];
+    for (const dateStr of dates) {
+      for (const r of resultsMap[dateStr] || []) {
+        flatRows.push(r);
+      }
+    }
+    latestCalcRows = flatRows;
+
+    const hasRows = flatRows.length > 0;
+    btnCopyTable?.classList.toggle('hidden', !hasRows);
+    btnCopyRows?.classList.toggle('hidden', !hasRows);
+
+    if (!hasRows) {
       calcResultsList.classList.add('hidden');
       calcResultsList.textContent = '';
     } else {
       calcResultsList.classList.remove('hidden');
       calcResultsList.textContent = '';
 
-      for (const dateStr of dates) {
-        const rows = resultsMap[dateStr] || [];
-        if (rows.length === 0) continue;
+      const table = document.createElement('table');
+      table.className = 'calc-df-table';
 
-        const dateBlock = document.createElement('div');
-        dateBlock.className = 'calc-date-block';
+      const thead = document.createElement('thead');
+      const hdrRow = document.createElement('tr');
+      CALC_COLUMNS.forEach((col, idx) => {
+        const th = document.createElement('th');
+        th.textContent = col;
+        if (idx >= 4) th.className = 'num';
+        hdrRow.append(th);
+      });
+      thead.append(hdrRow);
+      table.append(thead);
 
-        const dateHdr = document.createElement('div');
-        dateHdr.className = 'calc-date-header';
-        dateHdr.textContent = `📅 ${dateStr}`;
-        dateBlock.append(dateHdr);
-
-        // Group rows by seller_id
-        const bySeller = new Map();
-        for (const r of rows) {
-          const key = `${r.client || ''}||${r.seller_id || ''}`;
-          let arr = bySeller.get(key);
-          if (!arr) {
-            arr = [];
-            bySeller.set(key, arr);
-          }
-          arr.push(r);
+      const tbody = document.createElement('tbody');
+      for (const r of flatRows) {
+        const tr = document.createElement('tr');
+        const cells = [
+          { val: r.client || '', cls: '' },
+          { val: r.seller_id || '', cls: 'mono' },
+          { val: r.date || '', cls: 'mono' },
+          { val: r.content_type || '', cls: '' },
+          { val: formatRevenue(r.revenue), cls: 'num' },
+          { val: formatInt(r.product_impression), cls: 'num' },
+          { val: formatInt(r.impression), cls: 'num' }
+        ];
+        for (const c of cells) {
+          const td = document.createElement('td');
+          td.textContent = c.val;
+          if (c.cls) td.className = c.cls;
+          tr.append(td);
         }
-
-        for (const sellerRows of bySeller.values()) {
-          const first = sellerRows[0];
-          const sellerBlock = document.createElement('div');
-          sellerBlock.className = 'calc-seller-block';
-
-          const sellerName = document.createElement('div');
-          sellerName.className = 'calc-seller-name';
-          sellerName.textContent = first.seller_id || first.client || 'Unknown Seller';
-          sellerName.title = sellerName.textContent;
-          sellerBlock.append(sellerName);
-
-          for (const r of sellerRows) {
-            const isLive = String(r.content_type || '').toLowerCase().includes('live');
-            const mRow = document.createElement('div');
-            mRow.className = 'calc-metric-row';
-
-            const tag = document.createElement('span');
-            tag.className = `calc-type-tag ${isLive ? 'calc-type-live' : 'calc-type-video'}`;
-            tag.textContent = isLive ? 'LIVE' : 'VIDEO';
-
-            const makeCell = (k, v) => {
-              const cell = document.createElement('div');
-              cell.className = 'calc-metric-cell';
-              const kEl = document.createElement('span');
-              kEl.className = 'calc-metric-k';
-              kEl.textContent = k;
-              const vEl = document.createElement('span');
-              vEl.className = 'calc-metric-v';
-              vEl.textContent = v;
-              vEl.title = v;
-              cell.append(kEl, vEl);
-              return cell;
-            };
-
-            mRow.append(
-              tag,
-              makeCell('GMV', formatRevenue(r.revenue)),
-              makeCell('Prod Imp', formatInt(r.product_impression)),
-              makeCell('Imp', formatInt(r.impression))
-            );
-            sellerBlock.append(mRow);
-          }
-
-          dateBlock.append(sellerBlock);
-        }
-
-        calcResultsList.append(dateBlock);
+        tbody.append(tr);
       }
+      table.append(tbody);
+      calcResultsList.append(table);
     }
 
     if (state.status === 'done' && !state.empty && state.outputFile) {
       calcMetaNote.classList.remove('hidden');
-      calcMetaNote.textContent = `Excel: tiktok_content_metrics.xlsx (${state.totalSheets || 1} sheet${(state.totalSheets || 1) > 1 ? 's' : ''})`;
+      calcMetaNote.textContent = `Excel: tiktok_content_metrics.xlsx (${state.totalSheets || 1} sheet${(state.totalSheets || 1) > 1 ? 's' : ''}) · ${flatRows.length} row${flatRows.length > 1 ? 's' : ''}`;
       calcMetaNote.title = state.outputFile;
     } else {
       calcMetaNote.classList.add('hidden');
@@ -882,6 +925,9 @@ document.addEventListener('DOMContentLoaded', () => {
       renderCalcState(res.ttk_calc_state || null);
     });
   }
+
+  btnCopyTable?.addEventListener('click', () => copyCalcTsv(btnCopyTable, true));
+  btnCopyRows?.addEventListener('click', () => copyCalcTsv(btnCopyRows, false));
 
   btnCalcNow?.addEventListener('click', () => {
     btnCalcNow.disabled = true;

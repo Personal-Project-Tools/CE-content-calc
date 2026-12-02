@@ -171,12 +171,20 @@
         <div id="calc-results-card" class="report-routes-card">
           <div class="routes-header">
             <span class="routes-title">4. Calculated Metrics</span>
-            <button type="button" id="btn-calc-now" class="chip-btn" title="Calculate raw files, update tiktok_content_metrics.xlsx & clean raw">
-              &#8635; Calc &amp; Clean
-            </button>
+            <div class="shop-quick-actions">
+              <button type="button" id="btn-copy-table" class="chip-btn hidden" title="Copy with headers (paste into Excel / Google Sheets)">
+                &#128203; Copy All
+              </button>
+              <button type="button" id="btn-copy-rows" class="chip-btn hidden" title="Copy data rows only (without header row)">
+                Copy Rows
+              </button>
+              <button type="button" id="btn-calc-now" class="chip-btn" title="Calculate raw files, update tiktok_content_metrics.xlsx & clean raw">
+                &#8635; Calc &amp; Clean
+              </button>
+            </div>
           </div>
           <div id="calc-status-banner" class="calc-status-banner hidden"></div>
-          <div id="calc-results-list" class="calc-results-list hidden"></div>
+          <div id="calc-results-list" class="calc-df-wrapper hidden"></div>
           <div id="calc-meta-note" class="calc-meta-note hidden"></div>
         </div>
       </section>
