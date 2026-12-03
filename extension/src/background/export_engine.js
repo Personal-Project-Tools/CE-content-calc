@@ -45,6 +45,10 @@
     2, 4, 3, 12, 14, 20, 30, 31, 36, 37, 34, 35, 21, 61, 87, 86, 80, 84, 83, 85, 82, 32, 33, 81
   ];
 
+  // Lighter column subset (core table metrics incl. GMV, Views, Product Impressions)
+  // used automatically as fallback when TikTok backend times out (status 3) on heavy Monthly LIVE exports.
+  const LIVE_EXPORT_LITE_STATS_TYPES = [2, 3, 4, 12, 14, 20, 32, 61, 81, 86];
+
   const VIDEO_STATS_TYPES = [2, 6, 3, 5, 8, 100, 80, 63, 65, 203, 20, 60, 61, 420];
 
   const REPORT_DEFS = {
@@ -54,7 +58,7 @@
       prefix: '1_LIVE_Linked',
       group: 'live',
       featureType: 4,
-      minPageSize: 10000,
+      maxPageSize: 10000,
       subModule: 3
     },
     live_affiliate: {
@@ -63,7 +67,7 @@
       prefix: '2_LIVE_Affiliate',
       group: 'live',
       featureType: 5,
-      minPageSize: 20000,
+      maxPageSize: 20000,
       subModule: 3
     },
     video_linked: {
@@ -515,7 +519,14 @@
     currentJob.summary = summary;
   }
 
-  async function runSingleReportTask(tabId, fallbackOrigin, periodConfig, task, signal) {
+  async function runSingleReportTask(
+    tabId,
+    fallbackOrigin,
+    periodConfig,
+    task,
+    signal,
+    { useLiteLiveColumns = false } = {}
+  ) {
     const reportDef = REPORT_DEFS[task.reportKey];
     if (!reportDef) {
       throw new Error(`Unknown report key: ${task.reportKey}`);
@@ -583,6 +594,11 @@
         message: `Creating export (${totalRows.toLocaleString()})...`
       });
 
+      const exportSize = Math.min(totalRows, reportDef.maxPageSize || 20000);
+      const exportStats = useLiteLiveColumns
+        ? LIVE_EXPORT_LITE_STATS_TYPES
+        : LIVE_EXPORT_STATS_TYPES;
+
       const exportRes = await apiPostInTab(
         tabId,
         `/api/v4/insights/seller/live/list/export?${query}`,
@@ -596,12 +612,12 @@
                   feature_type: reportDef.featureType
                 },
                 list_control: {
-                  pagination: { size: totalRows, page: 0 },
+                  pagination: { size: exportSize, page: 0 },
                   rules: [{ direction: 2, field: 'LIVE_LIST_START_TIMESTAMP' }]
                 },
                 time_selector: { period: 10, granularity: 1 },
                 time_descriptor: timeDescriptor,
-                stats_types: LIVE_EXPORT_STATS_TYPES
+                stats_types: exportStats
               }
             ]
           }
@@ -782,16 +798,23 @@
     async function runWithStatus3Retry(task) {
       for (let attempt = 0; attempt <= MAX_STATUS3_RETRIES; attempt++) {
         try {
-          await runSingleReportTask(tabId, origin, periodConfig, task, signal);
+          // On retry for LIVE (after TikTok status 3 timeout/overload), switch to lite columns
+          const useLiteLiveColumns = attempt >= 1 && REPORT_DEFS[task.reportKey]?.group === 'live';
+          await runSingleReportTask(tabId, origin, periodConfig, task, signal, {
+            useLiteLiveColumns
+          });
           return;
         } catch (err) {
           if (signal.aborted || !err?.retryableTikTokStatus || attempt >= MAX_STATUS3_RETRIES) {
             throw err;
           }
           const nextNum = attempt + 1;
+          const isLive = REPORT_DEFS[task.reportKey]?.group === 'live';
           updateTask(task, {
             status: 'exporting',
-            message: `Server timeout (s3), retry ${nextNum}/${MAX_STATUS3_RETRIES}...`
+            message: isLive
+              ? `Server timeout (s3), lite retry ${nextNum}/${MAX_STATUS3_RETRIES}...`
+              : `Server timeout (s3), retry ${nextNum}/${MAX_STATUS3_RETRIES}...`
           });
           await sleep(4000, signal);
         }

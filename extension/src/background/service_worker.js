@@ -1,6 +1,6 @@
 importScripts('export_engine.js');
 
-const BG_VERSION = '3.2.3';
+const BG_VERSION = '3.2.4';
 const NATIVE_HOST_NAME = 'com.ce_content_calc.host';
 
 const TIKTOK_DOMAIN_KEYWORDS = [

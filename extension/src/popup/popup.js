@@ -86,7 +86,7 @@ if (!('CommandEvent' in window)) {
 // --- Extension Popup State & Logic ---
 
 document.addEventListener('DOMContentLoaded', () => {
-  const EXPECTED_BG_VERSION = '3.2.3';
+  const EXPECTED_BG_VERSION = '3.2.4';
 
   const statusBadge = document.getElementById('connection-status');
   const statusText = document.getElementById('status-text');
