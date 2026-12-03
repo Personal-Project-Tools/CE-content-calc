@@ -21,15 +21,23 @@ from ce_content_calc.seller_mapping import load_seller_mapping_from_sheet
 from ce_content_calc.xlsx_io import read_results_xlsx, write_results_xlsx
 
 
-def _find_processed_raw_files(reports_dir: Path) -> list[Path]:
-    """Return all raw report .xlsx files under the staging directory."""
+def _find_processed_raw_files(
+    reports_dir: Path, allowed_types: set[str] | None = None
+) -> list[Path]:
+    """Return all raw report .xlsx files under the staging directory (optionally filtered by type)."""
     if not reports_dir.exists():
         return []
     found: list[Path] = []
     try:
         for path in reports_dir.rglob("*.xlsx"):
-            if path.is_file() and classify_report_filename(path.name) is not None:
-                found.append(path)
+            if not path.is_file():
+                continue
+            content_key = classify_report_filename(path.name)
+            if content_key is None:
+                continue
+            if allowed_types is not None and content_key not in allowed_types:
+                continue
+            found.append(path)
     except OSError:
         return []
     return sorted(found)
@@ -71,9 +79,26 @@ def run_calculate_and_cleanup(
     output_path: Path = DEFAULT_OUTPUT_FILE,
     sheet_config: Path = DEFAULT_SHEET_CONFIG_FILE,
     delete_raw: bool = True,
+    content_types: list[str] | tuple[str, ...] | None = None,
 ) -> dict[str, object]:
-    """Calculate metrics from raw files, merge into tiktok_content_metrics.xlsx, then clean up raw files."""
-    raw_files = _find_processed_raw_files(reports_dir)
+    """Calculate metrics from raw files, merge into tiktok_content_metrics.xlsx, then clean up raw files.
+
+    When `content_types` is specified (e.g. ['live'] or ['video']), only those content types
+    are updated in the workbook so the other content type is never overwritten with zeros.
+    When `content_types` is None, only content types actually present in the staging folder
+    are emitted (`only_present=True`).
+    """
+    allowed_types: set[str] | None = None
+    if content_types is not None:
+        normalized = {
+            str(ct).strip().lower()
+            for ct in content_types
+            if str(ct).strip().lower() in ("live", "video")
+        }
+        if normalized:
+            allowed_types = normalized
+
+    raw_files = _find_processed_raw_files(reports_dir, allowed_types=allowed_types)
     if not raw_files:
         return {
             "ok": True,
@@ -86,7 +111,12 @@ def run_calculate_and_cleanup(
         }
 
     seller_mapping = load_seller_mapping_from_sheet(sheet_config)
-    new_results = collect_metrics_by_date(reports_dir, seller_mapping)
+    new_results = collect_metrics_by_date(
+        reports_dir,
+        seller_mapping,
+        content_types=sorted(allowed_types) if allowed_types is not None else None,
+        only_present=allowed_types is None,
+    )
 
     if not new_results:
         return {
@@ -160,7 +190,9 @@ def handle_native_request(message: dict[str, object]) -> dict[str, object]:
 
     if action == "CALCULATE_AND_CLEANUP":
         delete_raw = bool(message.get("deleteRaw", True))
-        return run_calculate_and_cleanup(delete_raw=delete_raw)
+        raw_types = message.get("contentTypes")
+        content_types = raw_types if isinstance(raw_types, list) else None
+        return run_calculate_and_cleanup(delete_raw=delete_raw, content_types=content_types)
 
     return {"ok": False, "error": f"Unknown native host action: {action}"}
 

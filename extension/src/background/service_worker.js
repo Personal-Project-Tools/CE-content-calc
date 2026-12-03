@@ -1,6 +1,6 @@
 importScripts('export_engine.js');
 
-const BG_VERSION = '3.2.1';
+const BG_VERSION = '3.2.2';
 const NATIVE_HOST_NAME = 'com.ce_content_calc.host';
 
 const TIKTOK_DOMAIN_KEYWORDS = [
@@ -441,7 +441,7 @@ if (chrome.downloads && chrome.downloads.onChanged) {
 
 let inflightCalcPromise = null;
 
-function runNativeCalculateAndCleanup({ deleteRaw = true } = {}) {
+function runNativeCalculateAndCleanup({ deleteRaw = true, contentTypes = null } = {}) {
   if (inflightCalcPromise) {
     return inflightCalcPromise;
   }
@@ -466,9 +466,17 @@ function runNativeCalculateAndCleanup({ deleteRaw = true } = {}) {
       return;
     }
 
+    const nativePayload = {
+      action: 'CALCULATE_AND_CLEANUP',
+      deleteRaw: Boolean(deleteRaw)
+    };
+    if (Array.isArray(contentTypes) && contentTypes.length > 0) {
+      nativePayload.contentTypes = contentTypes;
+    }
+
     chrome.runtime.sendNativeMessage(
       NATIVE_HOST_NAME,
-      { action: 'CALCULATE_AND_CLEANUP', deleteRaw: Boolean(deleteRaw) },
+      nativePayload,
       (res) => {
         const lastErr = chrome.runtime.lastError;
         if (lastErr || !res) {

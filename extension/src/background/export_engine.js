@@ -871,9 +871,28 @@
     }
 
     if (shouldAutoCalculate && typeof globalScope.TTKRunAutoCalculate === 'function') {
+      // Determine which content groups ('live' / 'video') actually ran and succeeded in this run
+      // so partial runs (Export LIVE, Export Video, Retry Failed) never overwrite the other type with 0.
+      const executedGroups = new Set();
+      const failedGroups = new Set();
+      const doneGroups = new Set();
+      for (const t of tasksToRun) {
+        const grp = REPORT_DEFS[t.reportKey]?.group;
+        if (!grp) continue;
+        executedGroups.add(grp);
+        if (t.status === 'done') doneGroups.add(grp);
+        else if (t.status === 'failed' || t.status === 'cancelled') failedGroups.add(grp);
+      }
+      // Include groups that ran with no failures; if a group had partial success, still include it if it has files
+      const contentTypes = [...doneGroups].filter((g) => !failedGroups.has(g));
+      const finalTypes = contentTypes.length > 0 ? contentTypes : [...doneGroups];
+
       await sleep(450);
       try {
-        await globalScope.TTKRunAutoCalculate({ deleteRaw: true });
+        await globalScope.TTKRunAutoCalculate({
+          deleteRaw: true,
+          contentTypes: finalTypes.length > 0 ? finalTypes : null
+        });
       } catch {
         // Error state is already persisted by TTKRunAutoCalculate
       }

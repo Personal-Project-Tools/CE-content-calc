@@ -207,6 +207,75 @@ class NativePipelineTests(unittest.TestCase):
             # Crucial: raw file MUST NOT be deleted when Excel write failed!
             self.assertTrue(raw_file.exists())
 
+    def test_partial_live_only_run_preserves_existing_video_metrics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            raw_dir = root / "raw_file"
+            seller_dir = raw_dir / "Daily" / "2026-12-01" / "PH.TTK.100"
+            out_path = root / "reports" / "tiktok_content_metrics.xlsx"
+
+            # Existing Excel already has BOTH Live and Video for 2026-12-01
+            write_results_xlsx(
+                out_path,
+                {
+                    "2026-12-01": [
+                        {
+                            "client": "client_alpha",
+                            "seller_id": "client_alpha - PH.TTK.100",
+                            "date": "2026-12-01",
+                            "content_type": "TikTok Content Live",
+                            "revenue": 100.0,
+                            "product_impression": 200,
+                            "impression": 300,
+                        },
+                        {
+                            "client": "client_alpha",
+                            "seller_id": "client_alpha - PH.TTK.100",
+                            "date": "2026-12-01",
+                            "content_type": "TikTok Content Video",
+                            "revenue": 777.77,
+                            "product_impression": 8888,
+                            "impression": 9999,
+                        },
+                    ]
+                },
+            )
+
+            # User re-exports LIVE only
+            _write_inline_xlsx(
+                seller_dir / "1_LIVE_Linked.xlsx",
+                [
+                    ["Creator", "ID", "Title", "LIVE-attributed GMV", "Views", "Product Impressions"],
+                    ["ShopA", "1", "Stream 1", "555.50", "4000", "1200"],
+                ],
+            )
+
+            fake_mapping = {"PH.TTK.100": [("client_alpha", "client_alpha - PH.TTK.100")]}
+            with patch(
+                "ce_content_calc.native_host.load_seller_mapping_from_sheet",
+                return_value=fake_mapping,
+            ):
+                res = run_calculate_and_cleanup(
+                    reports_dir=raw_dir,
+                    output_path=out_path,
+                    delete_raw=True,
+                    content_types=["live"],
+                )
+
+            self.assertTrue(res["ok"])
+            # Popup new_results should ONLY contain Live row (no fake 0 Video row)
+            self.assertEqual(len(res["new_results"]["2026-12-01"]), 1)
+            self.assertEqual(res["new_results"]["2026-12-01"][0]["content_type"], "TikTok Content Live")
+
+            # Excel workbook MUST have updated Live AND preserved existing Video intact!
+            final_wb = read_results_xlsx(out_path)
+            rows = {r["content_type"]: r for r in final_wb["2026-12-01"]}
+            self.assertEqual(rows["TikTok Content Live"]["revenue"], 555.5)
+            self.assertEqual(rows["TikTok Content Live"]["product_impression"], 1200)
+            self.assertEqual(rows["TikTok Content Video"]["revenue"], 777.77)
+            self.assertEqual(rows["TikTok Content Video"]["product_impression"], 8888)
+            self.assertEqual(rows["TikTok Content Video"]["impression"], 9999)
+
 
 if __name__ == "__main__":
     unittest.main()
