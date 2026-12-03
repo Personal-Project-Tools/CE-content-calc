@@ -13,11 +13,15 @@ from ce_content_calc.calculator import (
     merge_results_by_date,
 )
 from ce_content_calc.config import (
+    CONTENT_TYPES,
     DEFAULT_OUTPUT_FILE,
     DEFAULT_SHEET_CONFIG_FILE,
     DEFAULT_STAGING_DIR,
 )
-from ce_content_calc.seller_mapping import load_seller_mapping_from_sheet
+from ce_content_calc.seller_mapping import (
+    load_seller_mapping_from_sheet,
+    resolve_seller_matches,
+)
 from ce_content_calc.xlsx_io import read_results_xlsx, write_results_xlsx
 
 
@@ -74,19 +78,120 @@ def _cleanup_raw_files(raw_files: list[Path], staging_dir: Path) -> tuple[int, i
     return deleted_files, freed_bytes
 
 
+def _build_zero_rows_for_targets(
+    target_sellers: list[str],
+    target_periods: list[str],
+    content_types: list[str],
+    seller_mapping: dict[str, list[tuple[str, str]]],
+    existing_new_results: dict[str, list[dict[str, object]]],
+) -> dict[str, list[dict[str, object]]]:
+    """Ensure every requested (seller, period, content_type) appears with 0 metrics if it had no raw files."""
+    if not target_sellers or not target_periods or not content_types:
+        return existing_new_results
+
+    present_keys: set[tuple[str, str, str, str]] = set()
+    for date_str, rows in existing_new_results.items():
+        for r in rows:
+            present_keys.add(
+                (
+                    date_str,
+                    str(r.get("client", "")).strip().lower(),
+                    str(r.get("seller_id", "")).strip().lower(),
+                    str(r.get("content_type", "")).strip().lower(),
+                )
+            )
+
+    augmented: dict[str, list[dict[str, object]]] = {
+        d: list(rows) for d, rows in existing_new_results.items()
+    }
+    for period in sorted(set(target_periods)):
+        for raw_seller in target_sellers:
+            for client_name, full_seller_id in resolve_seller_matches(raw_seller, seller_mapping):
+                for ct_key in ("live", "video"):
+                    if ct_key not in content_types:
+                        continue
+                    ct_label = CONTENT_TYPES[ct_key]
+                    key = (
+                        period,
+                        client_name.strip().lower(),
+                        full_seller_id.strip().lower(),
+                        ct_label.strip().lower(),
+                    )
+                    if key not in present_keys:
+                        present_keys.add(key)
+                        augmented.setdefault(period, []).append(
+                            {
+                                "client": client_name,
+                                "seller_id": full_seller_id,
+                                "date": period,
+                                "content_type": ct_label,
+                                "revenue": 0.0,
+                                "product_impression": 0,
+                                "impression": 0,
+                            }
+                        )
+
+    return merge_results_by_date({}, augmented)
+
+
+def _filter_results_for_action(
+    results_by_date: dict[str, list[dict[str, object]]],
+    target_sellers: list[str] | None,
+    target_periods: list[str] | None,
+    allowed_types: set[str] | None,
+    seller_mapping: dict[str, list[tuple[str, str]]],
+) -> dict[str, list[dict[str, object]]]:
+    """Return only rows belonging to the user's latest export action (sellers x periods x content_types)."""
+    if not target_sellers and not target_periods and not allowed_types:
+        return results_by_date
+
+    period_set = {str(p).strip() for p in (target_periods or []) if str(p).strip()}
+    allowed_ct_labels = (
+        {CONTENT_TYPES[k].lower() for k in allowed_types if k in CONTENT_TYPES}
+        if allowed_types
+        else None
+    )
+
+    allowed_full_sellers: set[str] | None = None
+    if target_sellers:
+        allowed_full_sellers = set()
+        for raw_seller in target_sellers:
+            allowed_full_sellers.add(str(raw_seller).strip().lower())
+            for _, full_seller_id in resolve_seller_matches(raw_seller, seller_mapping):
+                allowed_full_sellers.add(full_seller_id.strip().lower())
+
+    filtered: dict[str, list[dict[str, object]]] = {}
+    for date_str, rows in results_by_date.items():
+        if period_set and date_str not in period_set:
+            continue
+        matched_rows = []
+        for r in rows:
+            sid_lower = str(r.get("seller_id", "")).strip().lower()
+            ct_lower = str(r.get("content_type", "")).strip().lower()
+            if allowed_full_sellers is not None and sid_lower not in allowed_full_sellers:
+                continue
+            if allowed_ct_labels is not None and ct_lower not in allowed_ct_labels:
+                continue
+            matched_rows.append(r)
+        if matched_rows:
+            filtered[date_str] = matched_rows
+    return filtered
+
+
 def run_calculate_and_cleanup(
     reports_dir: Path = DEFAULT_STAGING_DIR,
     output_path: Path = DEFAULT_OUTPUT_FILE,
     sheet_config: Path = DEFAULT_SHEET_CONFIG_FILE,
     delete_raw: bool = True,
     content_types: list[str] | tuple[str, ...] | None = None,
+    target_sellers: list[str] | None = None,
+    target_periods: list[str] | None = None,
 ) -> dict[str, object]:
     """Calculate metrics from raw files, merge into tiktok_content_metrics.xlsx, then clean up raw files.
 
-    When `content_types` is specified (e.g. ['live'] or ['video']), only those content types
-    are updated in the workbook so the other content type is never overwritten with zeros.
-    When `content_types` is None, only content types actually present in the staging folder
-    are emitted (`only_present=True`).
+    - `content_types`: e.g. ['live'] or ['video']; only those types are updated in the workbook.
+    - `target_sellers` / `target_periods`: scopes `new_results` (shown in popup) strictly to the
+      user's latest action, and synthesizes 0-value rows when an exported type legitimately had 0 data.
     """
     allowed_types: set[str] | None = None
     if content_types is not None:
@@ -98,8 +203,13 @@ def run_calculate_and_cleanup(
         if normalized:
             allowed_types = normalized
 
+    clean_sellers = [str(s).strip() for s in (target_sellers or []) if str(s).strip()]
+    clean_periods = [str(p).strip() for p in (target_periods or []) if str(p).strip()]
+
     raw_files = _find_processed_raw_files(reports_dir, allowed_types=allowed_types)
-    if not raw_files:
+    has_explicit_targets = bool(clean_sellers and clean_periods and allowed_types)
+
+    if not raw_files and not has_explicit_targets:
         return {
             "ok": True,
             "empty": True,
@@ -111,14 +221,25 @@ def run_calculate_and_cleanup(
         }
 
     seller_mapping = load_seller_mapping_from_sheet(sheet_config)
-    new_results = collect_metrics_by_date(
-        reports_dir,
-        seller_mapping,
-        content_types=sorted(allowed_types) if allowed_types is not None else None,
-        only_present=allowed_types is None,
-    )
+    calculated_results: dict[str, list[dict[str, object]]] = {}
+    if raw_files:
+        calculated_results = collect_metrics_by_date(
+            reports_dir,
+            seller_mapping,
+            content_types=sorted(allowed_types) if allowed_types is not None else None,
+            only_present=allowed_types is None,
+        )
 
-    if not new_results:
+    if has_explicit_targets:
+        calculated_results = _build_zero_rows_for_targets(
+            clean_sellers,
+            clean_periods,
+            sorted(allowed_types or set()),
+            seller_mapping,
+            calculated_results,
+        )
+
+    if not calculated_results:
         return {
             "ok": True,
             "empty": True,
@@ -129,8 +250,16 @@ def run_calculate_and_cleanup(
             "message": "No valid report data found.",
         }
 
+    display_results = _filter_results_for_action(
+        calculated_results,
+        clean_sellers or None,
+        clean_periods or None,
+        allowed_types,
+        seller_mapping,
+    )
+
     existing_results = read_results_xlsx(output_path)
-    merged_results = merge_results_by_date(existing_results, new_results)
+    merged_results = merge_results_by_date(existing_results, calculated_results)
 
     try:
         write_results_xlsx(output_path, merged_results)
@@ -138,7 +267,7 @@ def run_calculate_and_cleanup(
         return {
             "ok": False,
             "locked": True,
-            "new_results": new_results,
+            "new_results": display_results,
             "output_file": str(output_path),
             "deleted_files": 0,
             "freed_bytes": 0,
@@ -150,13 +279,13 @@ def run_calculate_and_cleanup(
 
     deleted_files = 0
     freed_bytes = 0
-    if delete_raw:
+    if delete_raw and raw_files:
         deleted_files, freed_bytes = _cleanup_raw_files(raw_files, reports_dir)
 
     return {
         "ok": True,
         "empty": False,
-        "new_results": new_results,
+        "new_results": display_results,
         "total_sheets": len(merged_results),
         "output_file": str(output_path),
         "deleted_files": deleted_files,
@@ -192,7 +321,16 @@ def handle_native_request(message: dict[str, object]) -> dict[str, object]:
         delete_raw = bool(message.get("deleteRaw", True))
         raw_types = message.get("contentTypes")
         content_types = raw_types if isinstance(raw_types, list) else None
-        return run_calculate_and_cleanup(delete_raw=delete_raw, content_types=content_types)
+        raw_sellers = message.get("targetSellers")
+        target_sellers = raw_sellers if isinstance(raw_sellers, list) else None
+        raw_periods = message.get("targetPeriods")
+        target_periods = raw_periods if isinstance(raw_periods, list) else None
+        return run_calculate_and_cleanup(
+            delete_raw=delete_raw,
+            content_types=content_types,
+            target_sellers=target_sellers,
+            target_periods=target_periods,
+        )
 
     return {"ok": False, "error": f"Unknown native host action: {action}"}
 

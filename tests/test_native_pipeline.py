@@ -276,6 +276,61 @@ class NativePipelineTests(unittest.TestCase):
             self.assertEqual(rows["TikTok Content Video"]["product_impression"], 8888)
             self.assertEqual(rows["TikTok Content Video"]["impression"], 9999)
 
+    def test_popup_results_scoped_strictly_to_latest_action_including_monthly_and_zero_data(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            raw_dir = root / "raw_file"
+            out_path = root / "reports" / "tiktok_content_metrics.xlsx"
+
+            # Leftover file from another seller/date sitting in staging
+            _write_inline_xlsx(
+                raw_dir / "Daily" / "2026-11-30" / "MY.TTK.999" / "1_LIVE_Linked.xlsx",
+                [
+                    ["Creator", "ID", "Title", "LIVE-attributed GMV", "Views", "Product Impressions"],
+                    ["OtherShop", "1", "Old", "88.00", "100", "50"],
+                ],
+            )
+            # Current user action: Monthly 2026-11 Export All for PH.TTK.100 (only Video had data, LIVE was empty)
+            _write_inline_xlsx(
+                raw_dir / "Monthly" / "2026-11" / "PH.TTK.100" / "4_Video_Affiliate.xlsx",
+                [
+                    ["C0", "VV", "C2", "Product Impressions", "Video-attributed GMV (₱)"],
+                    ["u1", "500", "a", "1200", "321.45"],
+                ],
+            )
+
+            fake_mapping = {
+                "PH.TTK.100": [("client_alpha", "client_alpha - PH.TTK.100")],
+                "MY.TTK.999": [("client_other", "client_other - MY.TTK.999")],
+            }
+            with patch(
+                "ce_content_calc.native_host.load_seller_mapping_from_sheet",
+                return_value=fake_mapping,
+            ):
+                res = run_calculate_and_cleanup(
+                    reports_dir=raw_dir,
+                    output_path=out_path,
+                    delete_raw=True,
+                    content_types=["live", "video"],
+                    target_sellers=["PH.TTK.100"],
+                    target_periods=["2026-11"],
+                )
+
+            self.assertTrue(res["ok"])
+            # Popup new_results MUST ONLY contain 2026-11 for PH.TTK.100 (both Live=0 and Video=321.45)
+            self.assertEqual(list(res["new_results"].keys()), ["2026-11"])
+            popup_rows = res["new_results"]["2026-11"]
+            self.assertEqual(len(popup_rows), 2)
+            self.assertEqual(popup_rows[0]["seller_id"], "client_alpha - PH.TTK.100")
+            self.assertEqual(popup_rows[0]["content_type"], "TikTok Content Live")
+            self.assertEqual(popup_rows[0]["revenue"], 0.0)
+            self.assertEqual(popup_rows[1]["content_type"], "TikTok Content Video")
+            self.assertEqual(popup_rows[1]["revenue"], 321.45)
+
+            # Workbook still merged BOTH 2026-11-30 and 2026-11 safely
+            final_wb = read_results_xlsx(out_path)
+            self.assertEqual(sorted(final_wb.keys()), ["2026-11", "2026-11-30"])
+
 
 if __name__ == "__main__":
     unittest.main()

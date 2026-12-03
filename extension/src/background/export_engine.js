@@ -867,34 +867,46 @@
       currentJob.finishedAt = Date.now();
       recomputeJobSummary();
       persistJobState(true);
-      shouldAutoCalculate = !signal.aborted && (currentJob.summary?.done || 0) > 0;
+      const completedCount = (currentJob.summary?.done || 0) + (currentJob.summary?.empty || 0);
+      shouldAutoCalculate = !signal.aborted && completedCount > 0;
     }
 
     if (shouldAutoCalculate && typeof globalScope.TTKRunAutoCalculate === 'function') {
-      // Determine which content groups ('live' / 'video') actually ran and succeeded in this run
-      // so partial runs (Export LIVE, Export Video, Retry Failed) never overwrite the other type with 0.
-      const executedGroups = new Set();
+      // Scope popup display & workbook update strictly to what actually ran & succeeded in this action
       const failedGroups = new Set();
+      const finishedGroups = new Set();
       const doneGroups = new Set();
+      const targetSellersSet = new Set();
+      const targetPeriodsSet = new Set();
+
       for (const t of tasksToRun) {
         const grp = REPORT_DEFS[t.reportKey]?.group;
         if (!grp) continue;
-        executedGroups.add(grp);
-        if (t.status === 'done') doneGroups.add(grp);
-        else if (t.status === 'failed' || t.status === 'cancelled') failedGroups.add(grp);
+        if (t.status === 'done' || t.status === 'empty') {
+          finishedGroups.add(grp);
+          if (t.status === 'done') doneGroups.add(grp);
+          if (t.formattedSellerId) targetSellersSet.add(t.formattedSellerId);
+          if (t.periodLabel) targetPeriodsSet.add(t.periodLabel);
+        } else if (t.status === 'failed' || t.status === 'cancelled') {
+          failedGroups.add(grp);
+        }
       }
-      // Include groups that ran with no failures; if a group had partial success, still include it if it has files
-      const contentTypes = [...doneGroups].filter((g) => !failedGroups.has(g));
-      const finalTypes = contentTypes.length > 0 ? contentTypes : [...doneGroups];
 
-      await sleep(450);
-      try {
-        await globalScope.TTKRunAutoCalculate({
-          deleteRaw: true,
-          contentTypes: finalTypes.length > 0 ? finalTypes : null
-        });
-      } catch {
-        // Error state is already persisted by TTKRunAutoCalculate
+      const cleanGroups = [...finishedGroups].filter((g) => !failedGroups.has(g));
+      const finalTypes = cleanGroups.length > 0 ? cleanGroups : [...doneGroups];
+
+      if (finalTypes.length > 0) {
+        await sleep(450);
+        try {
+          await globalScope.TTKRunAutoCalculate({
+            deleteRaw: true,
+            contentTypes: finalTypes,
+            targetSellers: [...targetSellersSet],
+            targetPeriods: [...targetPeriodsSet]
+          });
+        } catch {
+          // Error state is already persisted by TTKRunAutoCalculate
+        }
       }
     }
   }
@@ -1009,6 +1021,8 @@
       summary: { total: tasks.length, queued: tasks.length, running: 0, done: 0, empty: 0, failed: 0, cancelled: 0 }
     };
 
+    // Clear previous temporary popup metrics when starting a brand-new export batch
+    chrome.storage.local.remove(['ttk_calc_state']);
     persistJobState(true);
 
     // Run asynchronously so sendResponse returns immediately
