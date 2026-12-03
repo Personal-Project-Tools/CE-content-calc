@@ -246,6 +246,16 @@ def collect_metrics_by_date(
                 _scan_period_directory(period_dir, mapping, grouped, allowed_types)
             continue
 
+        # 5-level per-job isolated staging: {job_id}/{Daily|Monthly}/{period}/{seller_id}/*.xlsx
+        if entry.name.lower().startswith("job_"):
+            for mode_dir in sorted(sub for sub in entry.iterdir() if sub.is_dir()):
+                if mode_dir.name.lower() in ("daily", "monthly"):
+                    for period_dir in sorted(sub for sub in mode_dir.iterdir() if sub.is_dir()):
+                        _scan_period_directory(period_dir, mapping, grouped, allowed_types)
+                else:
+                    _scan_period_directory(mode_dir, mapping, grouped, allowed_types)
+            continue
+
         # 3-level structure (or when --reports-dir points directly to Daily/ or Monthly/)
         _scan_period_directory(entry, mapping, grouped, allowed_types)
 

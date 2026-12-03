@@ -378,7 +378,7 @@ def write_results_xlsx(output_path: Path, results_by_date: dict[str, list[dict[s
         "</styleSheet>"
     )
 
-    tmp_path = output_path.with_name(f"{output_path.name}.tmp")
+    tmp_path = output_path.with_name(f"{output_path.stem}.{os.getpid()}.tmp.xlsx")
     try:
         with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
             zf.writestr("[Content_Types].xml", content_types_xml)

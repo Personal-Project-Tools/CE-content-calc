@@ -86,7 +86,7 @@ if (!('CommandEvent' in window)) {
 // --- Extension Popup State & Logic ---
 
 document.addEventListener('DOMContentLoaded', () => {
-  const EXPECTED_BG_VERSION = '3.2.4';
+  const EXPECTED_BG_VERSION = '3.3.0';
 
   const statusBadge = document.getElementById('connection-status');
   const statusText = document.getElementById('status-text');
@@ -129,6 +129,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const progressSummary = document.getElementById('progress-summary');
   const progressBarFill = document.getElementById('progress-bar-fill');
   const progressList = document.getElementById('progress-list');
+  const queueListBox = document.getElementById('queue-list-box');
 
   const btnCalcNow = document.getElementById('btn-calc-now');
   const btnCopyRows = document.getElementById('btn-copy-rows');
@@ -147,6 +148,7 @@ document.addEventListener('DOMContentLoaded', () => {
   let selectedShopIds = new Set();
   let currentPeriodMode = 'day';
   let currentJob = null;
+  let currentQueue = [];
 
   function renderLog(text, type = 'info') {
     if (!workflowLogBox) return;
@@ -308,20 +310,45 @@ document.addEventListener('DOMContentLoaded', () => {
     if (dayCount > 1) parts.push(`${dayCount} days`);
     const suffix = parts.length > 0 ? ` (${parts.join(' × ')})` : '';
 
+    // Never block exporting from another tab while a job is running — allow stacking onto the FIFO queue!
     if (btnExportAll) {
-      btnExportAll.disabled = isRunning || isInvalidRange;
+      btnExportAll.disabled = isInvalidRange;
       btnExportAll.textContent = isRunning
-        ? '⏳ Exporting via API...'
+        ? `+ Queue All 4 Reports${suffix}`
         : `▶ Export All 4 Reports${suffix}`;
     }
     if (btnExportLive) {
-      btnExportLive.disabled = isRunning || isInvalidRange;
-      btnExportLive.textContent = `Export LIVE${suffix}`;
+      btnExportLive.disabled = isInvalidRange;
+      btnExportLive.textContent = isRunning ? `+ Queue LIVE${suffix}` : `Export LIVE${suffix}`;
     }
     if (btnExportVideo) {
-      btnExportVideo.disabled = isRunning || isInvalidRange;
-      btnExportVideo.textContent = `Export Video${suffix}`;
+      btnExportVideo.disabled = isInvalidRange;
+      btnExportVideo.textContent = isRunning ? `+ Queue Video${suffix}` : `Export Video${suffix}`;
     }
+  }
+
+  function renderQueueBox(queue) {
+    currentQueue = Array.isArray(queue) ? queue : [];
+    if (!queueListBox) return;
+    if (currentQueue.length === 0) {
+      queueListBox.classList.add('hidden');
+      queueListBox.textContent = '';
+      return;
+    }
+    queueListBox.classList.remove('hidden');
+    queueListBox.textContent = '';
+
+    const title = document.createElement('div');
+    title.className = 'queue-list-title';
+    title.textContent = `Queued Batches (+${currentQueue.length} waiting)`;
+    queueListBox.append(title);
+
+    currentQueue.forEach((item, idx) => {
+      const row = document.createElement('div');
+      row.className = 'queue-list-item';
+      row.textContent = `#${idx + 1} ${item.label || item.id} (${item.totalTasks || 0} tasks)`;
+      queueListBox.append(row);
+    });
   }
 
   function renderMultiShopList() {
@@ -576,6 +603,7 @@ document.addEventListener('DOMContentLoaded', () => {
       void chrome.runtime.lastError;
       if (res?.ok) {
         renderJobProgress(res.job);
+        renderQueueBox(res.queue || []);
       }
     });
   }
@@ -630,6 +658,8 @@ document.addEventListener('DOMContentLoaded', () => {
           const lastErr = chrome.runtime.lastError;
           if (lastErr || !res || !res.ok) {
             renderLog(lastErr?.message || res?.error || 'Failed to start export.', 'error');
+          } else if (res.queued) {
+            renderLog(`✓ Added to queue (#${res.queueLength} waiting).`, 'success');
           }
         }
       );
@@ -983,6 +1013,9 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     if (changes.ttk_export_job) {
       renderJobProgress(changes.ttk_export_job.newValue || null);
+    }
+    if (changes.ttk_export_queue) {
+      renderQueueBox(changes.ttk_export_queue.newValue || []);
     }
     if (changes.ttk_calc_state) {
       renderCalcState(changes.ttk_calc_state.newValue || null);

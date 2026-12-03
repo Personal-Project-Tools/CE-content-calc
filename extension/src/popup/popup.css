@@ -708,6 +708,31 @@ body {
   background: rgba(239, 68, 68, 0.18);
 }
 
+.queue-list-box {
+  margin-top: 4px;
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px dashed rgba(56, 189, 248, 0.35);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 10px;
+}
+
+.queue-list-title {
+  font-weight: 700;
+  color: var(--accent-blue);
+}
+
+.queue-list-item {
+  color: var(--text-secondary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Calculated Metrics Panel */
 .calc-status-banner {
   padding: 6px 8px;

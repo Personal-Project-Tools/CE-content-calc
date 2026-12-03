@@ -1,6 +1,6 @@
 importScripts('export_engine.js');
 
-const BG_VERSION = '3.2.4';
+const BG_VERSION = '3.3.0';
 const NATIVE_HOST_NAME = 'com.ce_content_calc.host';
 
 const TIKTOK_DOMAIN_KEYWORDS = [
@@ -445,7 +445,8 @@ function runNativeCalculateAndCleanup({
   deleteRaw = true,
   contentTypes = null,
   targetSellers = null,
-  targetPeriods = null
+  targetPeriods = null,
+  stagingSubdir = null
 } = {}) {
   if (inflightCalcPromise) {
     return inflightCalcPromise;
@@ -483,6 +484,9 @@ function runNativeCalculateAndCleanup({
     }
     if (Array.isArray(targetPeriods) && targetPeriods.length > 0) {
       nativePayload.targetPeriods = targetPeriods;
+    }
+    if (stagingSubdir) {
+      nativePayload.stagingSubdir = String(stagingSubdir);
     }
 
     chrome.runtime.sendNativeMessage(
@@ -853,12 +857,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.action === 'GET_EXPORT_JOB') {
     const live = self.TTKExportEngine.getJobState();
+    const queue = self.TTKExportEngine.getQueueSummary();
     if (live) {
-      sendResponse({ ok: true, job: live });
+      sendResponse({ ok: true, job: live, queue });
       return false;
     }
-    chrome.storage.local.get(['ttk_export_job'], (res) => {
-      sendResponse({ ok: true, job: res.ttk_export_job || null });
+    chrome.storage.local.get(['ttk_export_job', 'ttk_export_queue'], (res) => {
+      sendResponse({
+        ok: true,
+        job: res.ttk_export_job || null,
+        queue: res.ttk_export_queue || []
+      });
     });
     return true;
   }

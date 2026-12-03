@@ -331,6 +331,67 @@ class NativePipelineTests(unittest.TestCase):
             final_wb = read_results_xlsx(out_path)
             self.assertEqual(sorted(final_wb.keys()), ["2026-11", "2026-11-30"])
 
+    def test_concurrent_browsers_isolated_staging_and_workbook_lock(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            raw_dir = root / "raw_file"
+            out_path = root / "reports" / "tiktok_content_metrics.xlsx"
+
+            _write_inline_xlsx(
+                raw_dir / "job_browser_a" / "Daily" / "2026-12-01" / "PH.TTK.100" / "1_LIVE_Linked.xlsx",
+                [
+                    ["Creator", "ID", "Title", "LIVE-attributed GMV", "Views", "Product Impressions"],
+                    ["ShopA", "1", "Stream A", "111.11", "1000", "200"],
+                ],
+            )
+            _write_inline_xlsx(
+                raw_dir / "job_browser_b" / "Daily" / "2026-12-01" / "MY.TTK.200" / "1_LIVE_Linked.xlsx",
+                [
+                    ["Creator", "ID", "Title", "LIVE-attributed GMV", "Views", "Product Impressions"],
+                    ["ShopB", "2", "Stream B", "222.22", "2000", "400"],
+                ],
+            )
+
+            fake_mapping = {
+                "PH.TTK.100": [("client_alpha", "client_alpha - PH.TTK.100")],
+                "MY.TTK.200": [("client_beta", "client_beta - MY.TTK.200")],
+            }
+
+            def run_job(subdir: str, seller: str) -> dict[str, object]:
+                return run_calculate_and_cleanup(
+                    reports_dir=raw_dir,
+                    output_path=out_path,
+                    delete_raw=True,
+                    content_types=["live"],
+                    target_sellers=[seller],
+                    target_periods=["2026-12-01"],
+                    staging_subdir=subdir,
+                )
+
+            with patch(
+                "ce_content_calc.native_host.load_seller_mapping_from_sheet",
+                return_value=fake_mapping,
+            ):
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    fa = pool.submit(run_job, "job_browser_a", "PH.TTK.100")
+                    fb = pool.submit(run_job, "job_browser_b", "MY.TTK.200")
+                    res_a = fa.result()
+                    res_b = fb.result()
+
+            self.assertTrue(res_a["ok"])
+            self.assertTrue(res_b["ok"])
+            self.assertFalse((raw_dir / "job_browser_a").exists())
+            self.assertFalse((raw_dir / "job_browser_b").exists())
+
+            final_wb = read_results_xlsx(out_path)
+            by_seller = {r["seller_id"]: r for r in final_wb["2026-12-01"]}
+            self.assertIn("client_alpha - PH.TTK.100", by_seller)
+            self.assertIn("client_beta - MY.TTK.200", by_seller)
+            self.assertEqual(by_seller["client_alpha - PH.TTK.100"]["revenue"], 111.11)
+            self.assertEqual(by_seller["client_beta - MY.TTK.200"]["revenue"], 222.22)
+
 
 if __name__ == "__main__":
     unittest.main()

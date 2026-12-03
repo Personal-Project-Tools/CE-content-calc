@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import json
+import os
 from pathlib import Path
 import struct
 import sys
+import time
+from typing import Iterator
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 from ce_content_calc.calculator import (
     classify_report_filename,
@@ -23,6 +32,44 @@ from ce_content_calc.seller_mapping import (
     resolve_seller_matches,
 )
 from ce_content_calc.xlsx_io import read_results_xlsx, write_results_xlsx
+
+
+@contextmanager
+def _workbook_file_lock(output_path: Path, timeout_sec: float = 30.0) -> Iterator[None]:
+    """Cross-process exclusive OS file lock serializing Excel read-merge-write across multiple browsers."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_path = output_path.with_name(f".{output_path.stem}.lock")
+    fh = open(lock_path, "a+b")
+    deadline = time.monotonic() + timeout_sec
+    acquired = False
+    try:
+        while True:
+            try:
+                fh.seek(0)
+                if os.name == "nt":
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                acquired = True
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(
+                        "Timed out waiting for another browser's Excel update to finish."
+                    )
+                time.sleep(0.1)
+        yield
+    finally:
+        if acquired:
+            try:
+                fh.seek(0)
+                if os.name == "nt":
+                    msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+                else:
+                    fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+            except OSError:
+                pass
+        fh.close()
 
 
 def _find_processed_raw_files(
@@ -186,12 +233,14 @@ def run_calculate_and_cleanup(
     content_types: list[str] | tuple[str, ...] | None = None,
     target_sellers: list[str] | None = None,
     target_periods: list[str] | None = None,
+    staging_subdir: str | None = None,
 ) -> dict[str, object]:
     """Calculate metrics from raw files, merge into tiktok_content_metrics.xlsx, then clean up raw files.
 
-    - `content_types`: e.g. ['live'] or ['video']; only those types are updated in the workbook.
-    - `target_sellers` / `target_periods`: scopes `new_results` (shown in popup) strictly to the
-      user's latest action, and synthesizes 0-value rows when an exported type legitimately had 0 data.
+    - `staging_subdir`: optional per-job subfolder (e.g. 'job_1796..._a1b2') isolating this run's
+      raw files from concurrent Chrome profiles/browsers.
+    - Uses an OS-level cross-process file lock around Excel read -> merge -> atomic write so
+      multiple browsers finishing simultaneously never overwrite or corrupt each other's updates.
     """
     allowed_types: set[str] | None = None
     if content_types is not None:
@@ -206,7 +255,15 @@ def run_calculate_and_cleanup(
     clean_sellers = [str(s).strip() for s in (target_sellers or []) if str(s).strip()]
     clean_periods = [str(p).strip() for p in (target_periods or []) if str(p).strip()]
 
-    raw_files = _find_processed_raw_files(reports_dir, allowed_types=allowed_types)
+    # Restrict scan & cleanup strictly to this job's isolated staging subfolder when provided
+    safe_subdir = (
+        str(staging_subdir).strip().replace("/", "").replace("\\", "").replace("..", "")
+        if staging_subdir
+        else ""
+    )
+    effective_staging_dir = (reports_dir / safe_subdir) if safe_subdir else reports_dir
+
+    raw_files = _find_processed_raw_files(effective_staging_dir, allowed_types=allowed_types)
     has_explicit_targets = bool(clean_sellers and clean_periods and allowed_types)
 
     if not raw_files and not has_explicit_targets:
@@ -224,7 +281,7 @@ def run_calculate_and_cleanup(
     calculated_results: dict[str, list[dict[str, object]]] = {}
     if raw_files:
         calculated_results = collect_metrics_by_date(
-            reports_dir,
+            effective_staging_dir,
             seller_mapping,
             content_types=sorted(allowed_types) if allowed_types is not None else None,
             only_present=allowed_types is None,
@@ -258,11 +315,11 @@ def run_calculate_and_cleanup(
         seller_mapping,
     )
 
-    existing_results = read_results_xlsx(output_path)
-    merged_results = merge_results_by_date(existing_results, calculated_results)
-
     try:
-        write_results_xlsx(output_path, merged_results)
+        with _workbook_file_lock(output_path):
+            existing_results = read_results_xlsx(output_path)
+            merged_results = merge_results_by_date(existing_results, calculated_results)
+            write_results_xlsx(output_path, merged_results)
     except PermissionError:
         return {
             "ok": False,
@@ -280,7 +337,14 @@ def run_calculate_and_cleanup(
     deleted_files = 0
     freed_bytes = 0
     if delete_raw and raw_files:
-        deleted_files, freed_bytes = _cleanup_raw_files(raw_files, reports_dir)
+        deleted_files, freed_bytes = _cleanup_raw_files(raw_files, effective_staging_dir)
+        # Also remove the empty per-job staging subfolder itself
+        if safe_subdir and effective_staging_dir.exists():
+            try:
+                if not any(effective_staging_dir.iterdir()):
+                    effective_staging_dir.rmdir()
+            except OSError:
+                pass
 
     return {
         "ok": True,
@@ -325,11 +389,14 @@ def handle_native_request(message: dict[str, object]) -> dict[str, object]:
         target_sellers = raw_sellers if isinstance(raw_sellers, list) else None
         raw_periods = message.get("targetPeriods")
         target_periods = raw_periods if isinstance(raw_periods, list) else None
+        raw_subdir = message.get("stagingSubdir")
+        staging_subdir = str(raw_subdir).strip() if raw_subdir else None
         return run_calculate_and_cleanup(
             delete_raw=delete_raw,
             content_types=content_types,
             target_sellers=target_sellers,
             target_periods=target_periods,
+            staging_subdir=staging_subdir,
         )
 
     return {"ok": False, "error": f"Unknown native host action: {action}"}

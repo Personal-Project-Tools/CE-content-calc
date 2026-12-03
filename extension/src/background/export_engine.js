@@ -100,6 +100,8 @@
   const downloadWaiters = new Map();
 
   let currentJob = null;
+  let jobQueue = [];
+  let queueRunning = false;
   let activeAbortController = null;
   let persistTimer = null;
 
@@ -225,7 +227,7 @@
     }
   }
 
-  async function resolveSellerTab(preferredTabId) {
+  async function resolveSellerTab(preferredTabId, preferredOrigin = null) {
     if (preferredTabId) {
       try {
         const tab = await chrome.tabs.get(preferredTabId);
@@ -244,7 +246,17 @@
         'https://*.tokopedia.com/*'
       ]
     });
-    const matched = tabs.find((t) => t.id && isSupportedSellerTabUrl(t.url));
+    const validTabs = tabs.filter((t) => t.id && isSupportedSellerTabUrl(t.url));
+    const matched =
+      (preferredOrigin &&
+        validTabs.find((t) => {
+          try {
+            return new URL(t.url).origin === preferredOrigin;
+          } catch {
+            return false;
+          }
+        })) ||
+      validTabs[0];
     if (!matched) {
       throw new Error('No open TikTok Seller Center tab found. Please open Seller Center first.');
     }
@@ -462,31 +474,47 @@
     }
   }
 
-  function buildTargetFilename(periodConfig, formattedSellerId, reportDef) {
+  function buildTargetFilename(periodConfig, formattedSellerId, reportDef, jobId = null) {
     const isMonth = periodConfig?.mode === 'month';
     const modeFolder = isMonth ? 'Monthly' : 'Daily';
     const rawPeriod = isMonth ? periodConfig?.month : periodConfig?.date;
     const periodLabel = sanitizePart(rawPeriod, getTodayInTimezone(-new Date().getTimezoneOffset() * 60));
     const safeSeller = sanitizePart(formattedSellerId, 'UNKNOWN_SELLER');
-    return `CE-Reports/${modeFolder}/${periodLabel}/${safeSeller}/${reportDef.prefix}.xlsx`;
+    const jobSegment = jobId ? `${sanitizePart(jobId, 'job')}/` : '';
+    return `CE-Reports/${jobSegment}${modeFolder}/${periodLabel}/${safeSeller}/${reportDef.prefix}.xlsx`;
+  }
+
+  function buildQueueSummary() {
+    return jobQueue.map((j) => ({
+      id: j.id,
+      label: j.label,
+      scope: j.scope,
+      totalTasks: j.tasks.length,
+      createdAt: j.createdAt
+    }));
   }
 
   function persistJobState(immediate = false) {
-    if (!currentJob) return;
+    const payload = {
+      ttk_export_queue: buildQueueSummary()
+    };
+    if (currentJob) {
+      payload.ttk_export_job = currentJob;
+    }
     if (immediate) {
       if (persistTimer) {
         clearTimeout(persistTimer);
         persistTimer = null;
       }
-      chrome.storage.local.set({ ttk_export_job: currentJob });
+      chrome.storage.local.set(payload);
       return;
     }
     if (!persistTimer) {
       persistTimer = setTimeout(() => {
         persistTimer = null;
-        if (currentJob) {
-          chrome.storage.local.set({ ttk_export_job: currentJob });
-        }
+        const deferred = { ttk_export_queue: buildQueueSummary() };
+        if (currentJob) deferred.ttk_export_job = currentJob;
+        chrome.storage.local.set(deferred);
       }, 150);
     }
   }
@@ -768,8 +796,13 @@
 
     if (signal?.aborted) throw new Error('Export stopped by user');
 
-    // 4) Direct download to CE-Reports/...
-    const targetFilename = buildTargetFilename(effectivePeriod, task.formattedSellerId, reportDef);
+    // 4) Direct download to CE-Reports/<jobId>/...
+    const targetFilename = buildTargetFilename(
+      effectivePeriod,
+      task.formattedSellerId,
+      reportDef,
+      task.jobId || currentJob?.id || null
+    );
     updateTask(task, {
       status: 'downloading',
       message: 'Downloading...'
@@ -925,7 +958,8 @@
             deleteRaw: true,
             contentTypes: finalTypes,
             targetSellers: [...targetSellersSet],
-            targetPeriods: [...targetPeriodsSet]
+            targetPeriods: [...targetPeriodsSet],
+            stagingSubdir: currentJob?.id || null
           });
         } catch {
           // Error state is already persisted by TTKRunAutoCalculate
@@ -971,10 +1005,52 @@
     return periods;
   }
 
-  async function startBatchExport({ tabId, shops, periodConfig, scope = 'all' }) {
-    if (currentJob?.running) {
-      return { ok: false, error: 'An export batch is already running.' };
+  async function processJobQueue() {
+    if (queueRunning) return;
+    queueRunning = true;
+    try {
+      while (jobQueue.length > 0) {
+        const nextJob = jobQueue.shift();
+        if (!nextJob) continue;
+
+        currentJob = nextJob;
+        currentJob.running = true;
+        currentJob.startedAt = Date.now();
+        recomputeJobSummary();
+        chrome.storage.local.remove(['ttk_calc_state']);
+        persistJobState(true);
+
+        let resolved;
+        try {
+          resolved = await resolveSellerTab(nextJob.tabId, nextJob.origin);
+        } catch (err) {
+          for (const t of nextJob.tasks) {
+            t.status = 'failed';
+            t.error = err?.message || String(err);
+            t.message = t.error;
+            t.finishedAt = Date.now();
+          }
+          currentJob.running = false;
+          currentJob.finishedAt = Date.now();
+          recomputeJobSummary();
+          persistJobState(true);
+          continue;
+        }
+
+        await executeTaskQueue(
+          resolved.tabId,
+          resolved.origin,
+          nextJob.periodConfig,
+          nextJob.tasks
+        );
+      }
+    } finally {
+      queueRunning = false;
+      persistJobState(true);
     }
+  }
+
+  async function startBatchExport({ tabId, shops, periodConfig, scope = 'all' }) {
     if (!Array.isArray(shops) || shops.length === 0) {
       return { ok: false, error: 'Please select at least one shop to export.' };
     }
@@ -995,6 +1071,7 @@
 
     const normalizedScope = SCOPE_REPORT_KEYS[scope] ? scope : 'all';
     const reportKeys = SCOPE_REPORT_KEYS[normalizedScope];
+    const jobId = `job_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
     const tasks = [];
 
     for (const shop of shops) {
@@ -1008,6 +1085,7 @@
           const def = REPORT_DEFS[reportKey];
           tasks.push({
             id: `${formattedSellerId}::${singlePeriod.periodLabel}::${reportKey}`,
+            jobId,
             sellerId,
             formattedSellerId,
             sellerName: shop.seller_name || formattedSellerId,
@@ -1033,25 +1111,54 @@
       return { ok: false, error: 'No valid shop tasks created.' };
     }
 
-    currentJob = {
-      id: `job_${Date.now()}`,
-      running: true,
+    const firstShop = shops[0];
+    const shopLabel =
+      shops.length > 1
+        ? `${shops.length} shops`
+        : firstShop.client_name || firstShop.resolved_client || firstShop.formatted_seller_id;
+    const periodLabel =
+      expandedPeriods.length > 1
+        ? `${expandedPeriods[0].periodLabel}..${expandedPeriods[expandedPeriods.length - 1].periodLabel}`
+        : expandedPeriods[0].periodLabel;
+
+    const job = {
+      id: jobId,
+      label: `${shopLabel} · ${periodLabel}`,
+      tabId: resolved.tabId,
+      origin: resolved.origin,
+      running: false,
       scope: normalizedScope,
       periodConfig,
-      startedAt: Date.now(),
+      createdAt: Date.now(),
+      startedAt: null,
       finishedAt: null,
       tasks,
-      summary: { total: tasks.length, queued: tasks.length, running: 0, done: 0, empty: 0, failed: 0, cancelled: 0 }
+      summary: {
+        total: tasks.length,
+        queued: tasks.length,
+        running: 0,
+        done: 0,
+        empty: 0,
+        failed: 0,
+        cancelled: 0
+      }
     };
 
-    // Clear previous temporary popup metrics when starting a brand-new export batch
-    chrome.storage.local.remove(['ttk_calc_state']);
+    const willQueue = queueRunning || Boolean(currentJob?.running);
+    jobQueue.push(job);
     persistJobState(true);
 
-    // Run asynchronously so sendResponse returns immediately
-    executeTaskQueue(resolved.tabId, resolved.origin, periodConfig, tasks);
+    if (!queueRunning) {
+      processJobQueue();
+    }
 
-    return { ok: true, jobId: currentJob.id, totalTasks: tasks.length };
+    return {
+      ok: true,
+      jobId: job.id,
+      totalTasks: tasks.length,
+      queued: willQueue,
+      queueLength: jobQueue.length
+    };
   }
 
   async function retryFailedExport({ tabId }) {
@@ -1104,6 +1211,7 @@
   }
 
   function stopExport() {
+    jobQueue = [];
     if (activeAbortController) {
       activeAbortController.abort();
     }
@@ -1118,6 +1226,8 @@
       }
       recomputeJobSummary();
       persistJobState(true);
+    } else {
+      chrome.storage.local.set({ ttk_export_queue: [] });
     }
     return { ok: true };
   }
@@ -1149,11 +1259,16 @@
   }
 
   function clearJobState() {
+    jobQueue = [];
     if (activeAbortController) {
       activeAbortController.abort();
     }
     currentJob = null;
-    chrome.storage.local.remove(['ttk_export_job']);
+    chrome.storage.local.remove(['ttk_export_job', 'ttk_export_queue']);
+  }
+
+  function getQueueSummary() {
+    return buildQueueSummary();
   }
 
   globalScope.TTKExportEngine = {
@@ -1161,6 +1276,7 @@
     retryFailedExport,
     stopExport,
     getJobState,
+    getQueueSummary,
     clearJobState,
     getManagedDownloadFilename,
     handleDownloadChanged
