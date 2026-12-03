@@ -466,6 +466,12 @@
       });
       managedDownloadFilenameById.set(downloadId, targetFilename);
       await waitForDownloadComplete(downloadId, signal);
+      const actualPath = await new Promise((resolve) => {
+        chrome.downloads.search({ id: downloadId }, (items) => {
+          resolve(items?.[0]?.filename || '');
+        });
+      });
+      return actualPath;
     } finally {
       pendingDownloadFilenameByUrl.delete(fileUrl);
       if (typeof downloadId === 'number') {
@@ -808,11 +814,18 @@
       message: 'Downloading...'
     });
 
-    await downloadExportFile(activeOrigin, taskId, sellerId, targetFilename, signal);
+    const actualFilePath = await downloadExportFile(
+      activeOrigin,
+      taskId,
+      sellerId,
+      targetFilename,
+      signal
+    );
 
     updateTask(task, {
       status: 'done',
       filename: targetFilename,
+      actualFilePath: actualFilePath || '',
       message: `Done (${totalRows.toLocaleString()})`,
       finishedAt: Date.now()
     });
@@ -952,6 +965,26 @@
       const finalTypes = cleanGroups.length > 0 ? cleanGroups : [...doneGroups];
 
       if (finalTypes.length > 0) {
+        // Resolve the actual per-job staging directory from Chrome's real downloaded file path
+        // (works even if Chrome's Downloads folder is on D:\, OneDrive, or a custom profile path).
+        const jobId = currentJob?.id || '';
+        let resolvedStagingDir = null;
+        let expectedFileCount = 0;
+        for (const t of tasksToRun) {
+          const grp = REPORT_DEFS[t.reportKey]?.group;
+          if (t.status === 'done' && finalTypes.includes(grp)) {
+            expectedFileCount += 1;
+            if (!resolvedStagingDir && t.actualFilePath && jobId) {
+              const norm = String(t.actualFilePath).replace(/\\/g, '/');
+              const marker = `/${jobId}/`;
+              const idx = norm.indexOf(marker);
+              if (idx >= 0) {
+                resolvedStagingDir = norm.slice(0, idx + marker.length - 1);
+              }
+            }
+          }
+        }
+
         await sleep(450);
         try {
           await globalScope.TTKRunAutoCalculate({
@@ -959,7 +992,9 @@
             contentTypes: finalTypes,
             targetSellers: [...targetSellersSet],
             targetPeriods: [...targetPeriodsSet],
-            stagingSubdir: currentJob?.id || null
+            stagingSubdir: jobId || null,
+            stagingDir: resolvedStagingDir,
+            expectedFileCount
           });
         } catch {
           // Error state is already persisted by TTKRunAutoCalculate

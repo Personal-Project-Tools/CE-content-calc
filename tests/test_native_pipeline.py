@@ -392,6 +392,32 @@ class NativePipelineTests(unittest.TestCase):
             self.assertEqual(by_seller["client_alpha - PH.TTK.100"]["revenue"], 111.11)
             self.assertEqual(by_seller["client_beta - MY.TTK.200"]["revenue"], 222.22)
 
+    def test_expected_files_missing_returns_error_instead_of_silent_zeros(self) -> None:
+        from ce_content_calc.calculator import parse_numeric
+
+        # Locale numeric parsing checks (ID/VN dot-thousands, EU comma-decimal, US standard)
+        self.assertEqual(parse_numeric("Rp1.234.567"), 1234567.0)
+        self.assertEqual(parse_numeric("1.234.567,50"), 1234567.5)
+        self.assertEqual(parse_numeric("RM 12,345.67"), 12345.67)
+        self.assertEqual(parse_numeric("₱1,200"), 1200.0)
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            missing_dir = root / "empty_staging" / "job_missing"
+            out_path = root / "reports" / "tiktok_content_metrics.xlsx"
+            res = run_calculate_and_cleanup(
+                reports_dir=root / "empty_staging",
+                output_path=out_path,
+                content_types=["live"],
+                target_sellers=["PH.TTK.100"],
+                target_periods=["2026-12-01"],
+                staging_subdir="job_missing",
+                expected_file_count=2,
+            )
+            self.assertFalse(res["ok"])
+            self.assertIn("could not locate", str(res["error"]).lower())
+            self.assertFalse(out_path.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
