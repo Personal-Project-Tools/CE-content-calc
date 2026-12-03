@@ -207,6 +207,191 @@ class NativePipelineTests(unittest.TestCase):
             # Crucial: raw file MUST NOT be deleted when Excel write failed!
             self.assertTrue(raw_file.exists())
 
+    def test_partial_live_only_run_preserves_existing_video_metrics(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            raw_dir = root / "raw_file"
+            seller_dir = raw_dir / "Daily" / "2026-12-01" / "PH.TTK.100"
+            out_path = root / "reports" / "tiktok_content_metrics.xlsx"
+
+            # Existing Excel already has BOTH Live and Video for 2026-12-01
+            write_results_xlsx(
+                out_path,
+                {
+                    "2026-12-01": [
+                        {
+                            "client": "client_alpha",
+                            "seller_id": "client_alpha - PH.TTK.100",
+                            "date": "2026-12-01",
+                            "content_type": "TikTok Content Live",
+                            "revenue": 100.0,
+                            "product_impression": 200,
+                            "impression": 300,
+                        },
+                        {
+                            "client": "client_alpha",
+                            "seller_id": "client_alpha - PH.TTK.100",
+                            "date": "2026-12-01",
+                            "content_type": "TikTok Content Video",
+                            "revenue": 777.77,
+                            "product_impression": 8888,
+                            "impression": 9999,
+                        },
+                    ]
+                },
+            )
+
+            # User re-exports LIVE only
+            _write_inline_xlsx(
+                seller_dir / "1_LIVE_Linked.xlsx",
+                [
+                    ["Creator", "ID", "Title", "LIVE-attributed GMV", "Views", "Product Impressions"],
+                    ["ShopA", "1", "Stream 1", "555.50", "4000", "1200"],
+                ],
+            )
+
+            fake_mapping = {"PH.TTK.100": [("client_alpha", "client_alpha - PH.TTK.100")]}
+            with patch(
+                "ce_content_calc.native_host.load_seller_mapping_from_sheet",
+                return_value=fake_mapping,
+            ):
+                res = run_calculate_and_cleanup(
+                    reports_dir=raw_dir,
+                    output_path=out_path,
+                    delete_raw=True,
+                    content_types=["live"],
+                )
+
+            self.assertTrue(res["ok"])
+            # Popup new_results should ONLY contain Live row (no fake 0 Video row)
+            self.assertEqual(len(res["new_results"]["2026-12-01"]), 1)
+            self.assertEqual(res["new_results"]["2026-12-01"][0]["content_type"], "TikTok Content Live")
+
+            # Excel workbook MUST have updated Live AND preserved existing Video intact!
+            final_wb = read_results_xlsx(out_path)
+            rows = {r["content_type"]: r for r in final_wb["2026-12-01"]}
+            self.assertEqual(rows["TikTok Content Live"]["revenue"], 555.5)
+            self.assertEqual(rows["TikTok Content Live"]["product_impression"], 1200)
+            self.assertEqual(rows["TikTok Content Video"]["revenue"], 777.77)
+            self.assertEqual(rows["TikTok Content Video"]["product_impression"], 8888)
+            self.assertEqual(rows["TikTok Content Video"]["impression"], 9999)
+
+    def test_popup_results_scoped_strictly_to_latest_action_including_monthly_and_zero_data(self) -> None:
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            raw_dir = root / "raw_file"
+            out_path = root / "reports" / "tiktok_content_metrics.xlsx"
+
+            # Leftover file from another seller/date sitting in staging
+            _write_inline_xlsx(
+                raw_dir / "Daily" / "2026-11-30" / "MY.TTK.999" / "1_LIVE_Linked.xlsx",
+                [
+                    ["Creator", "ID", "Title", "LIVE-attributed GMV", "Views", "Product Impressions"],
+                    ["OtherShop", "1", "Old", "88.00", "100", "50"],
+                ],
+            )
+            # Current user action: Monthly 2026-11 Export All for PH.TTK.100 (only Video had data, LIVE was empty)
+            _write_inline_xlsx(
+                raw_dir / "Monthly" / "2026-11" / "PH.TTK.100" / "4_Video_Affiliate.xlsx",
+                [
+                    ["C0", "VV", "C2", "Product Impressions", "Video-attributed GMV (₱)"],
+                    ["u1", "500", "a", "1200", "321.45"],
+                ],
+            )
+
+            fake_mapping = {
+                "PH.TTK.100": [("client_alpha", "client_alpha - PH.TTK.100")],
+                "MY.TTK.999": [("client_other", "client_other - MY.TTK.999")],
+            }
+            with patch(
+                "ce_content_calc.native_host.load_seller_mapping_from_sheet",
+                return_value=fake_mapping,
+            ):
+                res = run_calculate_and_cleanup(
+                    reports_dir=raw_dir,
+                    output_path=out_path,
+                    delete_raw=True,
+                    content_types=["live", "video"],
+                    target_sellers=["PH.TTK.100"],
+                    target_periods=["2026-11"],
+                )
+
+            self.assertTrue(res["ok"])
+            # Popup new_results MUST ONLY contain 2026-11 for PH.TTK.100 (both Live=0 and Video=321.45)
+            self.assertEqual(list(res["new_results"].keys()), ["2026-11"])
+            popup_rows = res["new_results"]["2026-11"]
+            self.assertEqual(len(popup_rows), 2)
+            self.assertEqual(popup_rows[0]["seller_id"], "client_alpha - PH.TTK.100")
+            self.assertEqual(popup_rows[0]["content_type"], "TikTok Content Live")
+            self.assertEqual(popup_rows[0]["revenue"], 0.0)
+            self.assertEqual(popup_rows[1]["content_type"], "TikTok Content Video")
+            self.assertEqual(popup_rows[1]["revenue"], 321.45)
+
+            # Workbook still merged BOTH 2026-11-30 and 2026-11 safely
+            final_wb = read_results_xlsx(out_path)
+            self.assertEqual(sorted(final_wb.keys()), ["2026-11", "2026-11-30"])
+
+    def test_concurrent_browsers_isolated_staging_and_workbook_lock(self) -> None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            root = Path(tmpdir)
+            raw_dir = root / "raw_file"
+            out_path = root / "reports" / "tiktok_content_metrics.xlsx"
+
+            _write_inline_xlsx(
+                raw_dir / "job_browser_a" / "Daily" / "2026-12-01" / "PH.TTK.100" / "1_LIVE_Linked.xlsx",
+                [
+                    ["Creator", "ID", "Title", "LIVE-attributed GMV", "Views", "Product Impressions"],
+                    ["ShopA", "1", "Stream A", "111.11", "1000", "200"],
+                ],
+            )
+            _write_inline_xlsx(
+                raw_dir / "job_browser_b" / "Daily" / "2026-12-01" / "MY.TTK.200" / "1_LIVE_Linked.xlsx",
+                [
+                    ["Creator", "ID", "Title", "LIVE-attributed GMV", "Views", "Product Impressions"],
+                    ["ShopB", "2", "Stream B", "222.22", "2000", "400"],
+                ],
+            )
+
+            fake_mapping = {
+                "PH.TTK.100": [("client_alpha", "client_alpha - PH.TTK.100")],
+                "MY.TTK.200": [("client_beta", "client_beta - MY.TTK.200")],
+            }
+
+            def run_job(subdir: str, seller: str) -> dict[str, object]:
+                return run_calculate_and_cleanup(
+                    reports_dir=raw_dir,
+                    output_path=out_path,
+                    delete_raw=True,
+                    content_types=["live"],
+                    target_sellers=[seller],
+                    target_periods=["2026-12-01"],
+                    staging_subdir=subdir,
+                )
+
+            with patch(
+                "ce_content_calc.native_host.load_seller_mapping_from_sheet",
+                return_value=fake_mapping,
+            ):
+                with ThreadPoolExecutor(max_workers=2) as pool:
+                    fa = pool.submit(run_job, "job_browser_a", "PH.TTK.100")
+                    fb = pool.submit(run_job, "job_browser_b", "MY.TTK.200")
+                    res_a = fa.result()
+                    res_b = fb.result()
+
+            self.assertTrue(res_a["ok"])
+            self.assertTrue(res_b["ok"])
+            self.assertFalse((raw_dir / "job_browser_a").exists())
+            self.assertFalse((raw_dir / "job_browser_b").exists())
+
+            final_wb = read_results_xlsx(out_path)
+            by_seller = {r["seller_id"]: r for r in final_wb["2026-12-01"]}
+            self.assertIn("client_alpha - PH.TTK.100", by_seller)
+            self.assertIn("client_beta - MY.TTK.200", by_seller)
+            self.assertEqual(by_seller["client_alpha - PH.TTK.100"]["revenue"], 111.11)
+            self.assertEqual(by_seller["client_beta - MY.TTK.200"]["revenue"], 222.22)
+
 
 if __name__ == "__main__":
     unittest.main()

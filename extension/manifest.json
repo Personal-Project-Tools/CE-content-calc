@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "TikTok Shop Calculator & Seller ID",
-  "version": "3.2.0",
+  "version": "3.3.0",
   "description": "Automatically detect shop, standardize Seller ID (country.TTK.seller), and prepare analytics reports on TikTok Shop.",
   "permissions": [
     "storage",

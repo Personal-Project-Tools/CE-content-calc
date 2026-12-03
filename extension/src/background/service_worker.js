@@ -1,6 +1,6 @@
 importScripts('export_engine.js');
 
-const BG_VERSION = '3.2.0';
+const BG_VERSION = '3.3.0';
 const NATIVE_HOST_NAME = 'com.ce_content_calc.host';
 
 const TIKTOK_DOMAIN_KEYWORDS = [
@@ -439,7 +439,19 @@ if (chrome.downloads && chrome.downloads.onChanged) {
   });
 }
 
-function runNativeCalculateAndCleanup({ deleteRaw = true } = {}) {
+let inflightCalcPromise = null;
+
+function runNativeCalculateAndCleanup({
+  deleteRaw = true,
+  contentTypes = null,
+  targetSellers = null,
+  targetPeriods = null,
+  stagingSubdir = null
+} = {}) {
+  if (inflightCalcPromise) {
+    return inflightCalcPromise;
+  }
+
   const runningState = {
     status: 'running',
     message: 'Calculating metrics, updating Excel & cleaning raw files...',
@@ -447,7 +459,7 @@ function runNativeCalculateAndCleanup({ deleteRaw = true } = {}) {
   };
   chrome.storage.local.set({ ttk_calc_state: runningState });
 
-  return new Promise((resolve) => {
+  inflightCalcPromise = new Promise((resolve) => {
     if (!chrome.runtime?.sendNativeMessage) {
       const errState = {
         status: 'error',
@@ -460,9 +472,26 @@ function runNativeCalculateAndCleanup({ deleteRaw = true } = {}) {
       return;
     }
 
+    const nativePayload = {
+      action: 'CALCULATE_AND_CLEANUP',
+      deleteRaw: Boolean(deleteRaw)
+    };
+    if (Array.isArray(contentTypes) && contentTypes.length > 0) {
+      nativePayload.contentTypes = contentTypes;
+    }
+    if (Array.isArray(targetSellers) && targetSellers.length > 0) {
+      nativePayload.targetSellers = targetSellers;
+    }
+    if (Array.isArray(targetPeriods) && targetPeriods.length > 0) {
+      nativePayload.targetPeriods = targetPeriods;
+    }
+    if (stagingSubdir) {
+      nativePayload.stagingSubdir = String(stagingSubdir);
+    }
+
     chrome.runtime.sendNativeMessage(
       NATIVE_HOST_NAME,
-      { action: 'CALCULATE_AND_CLEANUP', deleteRaw: Boolean(deleteRaw) },
+      nativePayload,
       (res) => {
         const lastErr = chrome.runtime.lastError;
         if (lastErr || !res) {
@@ -522,7 +551,11 @@ function runNativeCalculateAndCleanup({ deleteRaw = true } = {}) {
         resolve(doneState);
       }
     );
+  }).finally(() => {
+    inflightCalcPromise = null;
   });
+
+  return inflightCalcPromise;
 }
 
 self.TTKRunAutoCalculate = runNativeCalculateAndCleanup;
@@ -824,12 +857,17 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   if (message.action === 'GET_EXPORT_JOB') {
     const live = self.TTKExportEngine.getJobState();
+    const queue = self.TTKExportEngine.getQueueSummary();
     if (live) {
-      sendResponse({ ok: true, job: live });
+      sendResponse({ ok: true, job: live, queue });
       return false;
     }
-    chrome.storage.local.get(['ttk_export_job'], (res) => {
-      sendResponse({ ok: true, job: res.ttk_export_job || null });
+    chrome.storage.local.get(['ttk_export_job', 'ttk_export_queue'], (res) => {
+      sendResponse({
+        ok: true,
+        job: res.ttk_export_job || null,
+        queue: res.ttk_export_queue || []
+      });
     });
     return true;
   }

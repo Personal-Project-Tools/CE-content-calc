@@ -123,7 +123,8 @@ def _accumulate_seller_folder(
     raw_seller_id: str,
     xlsx_files: list[Path],
     seller_mapping: dict[str, list[tuple[str, str]]],
-    grouped: dict[str, dict[tuple[str, str], dict[str, dict[str, float]]]],
+    grouped: dict[str, dict[tuple[str, str], dict[str, object]]],
+    allowed_types: set[str] | None = None,
 ) -> None:
     """Compute metrics across all report files in one Seller ID folder and add to grouped totals."""
     if not xlsx_files:
@@ -133,16 +134,23 @@ def _accumulate_seller_folder(
         "live": {"revenue": 0.0, "product_impression": 0.0, "impression": 0.0},
         "video": {"revenue": 0.0, "product_impression": 0.0, "impression": 0.0},
     }
+    present_types: set[str] = set()
 
     for file_path in xlsx_files:
         content_key = classify_report_filename(file_path.name)
         if content_key is None:
             continue
+        if allowed_types is not None and content_key not in allowed_types:
+            continue
+        present_types.add(content_key)
         rows = read_xlsx_rows(file_path)
         metrics = compute_file_metrics(rows, content_key)
         folder_totals[content_key]["revenue"] += metrics["revenue"]
         folder_totals[content_key]["product_impression"] += metrics["product_impression"]
         folder_totals[content_key]["impression"] += metrics["impression"]
+
+    if allowed_types is not None and not present_types:
+        return
 
     for client_name, full_seller_id in resolve_seller_matches(raw_seller_id, seller_mapping):
         seller_key = (client_name, full_seller_id)
@@ -151,8 +159,10 @@ def _accumulate_seller_folder(
             {
                 "live": {"revenue": 0.0, "product_impression": 0.0, "impression": 0.0},
                 "video": {"revenue": 0.0, "product_impression": 0.0, "impression": 0.0},
+                "_present": set(),
             },
         )
+        seller_acc["_present"].update(present_types)
         for content_key in ("live", "video"):
             seller_acc[content_key]["revenue"] += folder_totals[content_key]["revenue"]
             seller_acc[content_key]["product_impression"] += folder_totals[content_key][
@@ -164,49 +174,90 @@ def _accumulate_seller_folder(
 def _scan_period_directory(
     period_dir: Path,
     mapping: dict[str, list[tuple[str, str]]],
-    grouped: dict[str, dict[tuple[str, str], dict[str, dict[str, float]]]],
+    grouped: dict[str, dict[tuple[str, str], dict[str, object]]],
+    allowed_types: set[str] | None = None,
 ) -> None:
     """Scan a single {date_or_month}/{seller_id}/*.xlsx directory (plus legacy flat files)."""
-    for seller_dir in sorted(sub for sub in period_dir.iterdir() if sub.is_dir()):
-        sub_xlsx = sorted(
-            f
-            for f in seller_dir.iterdir()
-            if f.is_file() and classify_report_filename(f.name) is not None
+    if not period_dir.exists():
+        return
+    try:
+        children = sorted(period_dir.iterdir())
+    except FileNotFoundError:
+        return
+
+    for seller_dir in children:
+        if not seller_dir.is_dir():
+            continue
+        try:
+            sub_xlsx = sorted(
+                f
+                for f in seller_dir.iterdir()
+                if f.is_file() and classify_report_filename(f.name) is not None
+            )
+        except FileNotFoundError:
+            continue
+        _accumulate_seller_folder(
+            period_dir.name, seller_dir.name, sub_xlsx, mapping, grouped, allowed_types
         )
-        _accumulate_seller_folder(period_dir.name, seller_dir.name, sub_xlsx, mapping, grouped)
 
     # Backward compatibility: legacy 2-level {seller_id}_{date}/*.xlsx
-    direct_xlsx = sorted(
-        f for f in period_dir.iterdir() if f.is_file() and classify_report_filename(f.name) is not None
-    )
+    direct_xlsx = [
+        f for f in children if f.is_file() and classify_report_filename(f.name) is not None
+    ]
     if direct_xlsx:
         raw_seller_id, date_str = parse_folder_name(period_dir.name)
-        _accumulate_seller_folder(date_str, raw_seller_id, direct_xlsx, mapping, grouped)
+        _accumulate_seller_folder(
+            date_str, raw_seller_id, direct_xlsx, mapping, grouped, allowed_types
+        )
 
 
 def collect_metrics_by_date(
     reports_dir: Path,
     seller_mapping: dict[str, list[tuple[str, str]]] | None = None,
+    content_types: tuple[str, ...] | list[str] | None = None,
+    only_present: bool = False,
 ) -> dict[str, list[dict[str, object]]]:
-    """Scan data/raw_file/{Daily|Monthly}/{period}/{seller_id}/*.xlsx grouped by period."""
+    """Scan {Daily|Monthly}/{period}/{seller_id}/*.xlsx grouped by period.
+
+    - If `content_types` is provided (e.g. ['live'] or ['video']), only those content types
+      are calculated and emitted so other content types in the target workbook are not overwritten.
+    - If `only_present=True` (and `content_types` is None), only content types that actually have
+      at least one raw .xlsx file in the folder are emitted.
+    """
     if not reports_dir.exists():
         raise FileNotFoundError(f"Reports directory does not exist: {reports_dir}")
 
+    allowed_types: set[str] | None = None
+    if content_types is not None:
+        normalized = {str(ct).strip().lower() for ct in content_types if str(ct).strip().lower() in ("live", "video")}
+        if normalized:
+            allowed_types = normalized
+
     mapping = seller_mapping if seller_mapping is not None else {}
-    grouped: dict[str, dict[tuple[str, str], dict[str, dict[str, float]]]] = defaultdict(dict)
+    grouped: dict[str, dict[tuple[str, str], dict[str, object]]] = defaultdict(dict)
 
     for entry in sorted(reports_dir.iterdir()):
         if not entry.is_dir():
             continue
 
-        # 4-level structure: data/raw_file/{Daily|Monthly}/{period}/{seller_id}/*.xlsx
+        # 4-level structure: {Daily|Monthly}/{period}/{seller_id}/*.xlsx
         if entry.name.lower() in ("daily", "monthly"):
             for period_dir in sorted(sub for sub in entry.iterdir() if sub.is_dir()):
-                _scan_period_directory(period_dir, mapping, grouped)
+                _scan_period_directory(period_dir, mapping, grouped, allowed_types)
+            continue
+
+        # 5-level per-job isolated staging: {job_id}/{Daily|Monthly}/{period}/{seller_id}/*.xlsx
+        if entry.name.lower().startswith("job_"):
+            for mode_dir in sorted(sub for sub in entry.iterdir() if sub.is_dir()):
+                if mode_dir.name.lower() in ("daily", "monthly"):
+                    for period_dir in sorted(sub for sub in mode_dir.iterdir() if sub.is_dir()):
+                        _scan_period_directory(period_dir, mapping, grouped, allowed_types)
+                else:
+                    _scan_period_directory(mode_dir, mapping, grouped, allowed_types)
             continue
 
         # 3-level structure (or when --reports-dir points directly to Daily/ or Monthly/)
-        _scan_period_directory(entry, mapping, grouped)
+        _scan_period_directory(entry, mapping, grouped, allowed_types)
 
     results_by_date: dict[str, list[dict[str, object]]] = {}
     for date_str in sorted(grouped.keys()):
@@ -216,7 +267,15 @@ def collect_metrics_by_date(
         )
         for client_name, full_seller_id in sorted_sellers:
             acc = grouped[date_str][(client_name, full_seller_id)]
-            for content_key in ("live", "video"):
+            present: set[str] = acc.get("_present", set())  # type: ignore[assignment]
+            if allowed_types is not None:
+                keys_to_emit = [k for k in ("live", "video") if k in allowed_types]
+            elif only_present:
+                keys_to_emit = [k for k in ("live", "video") if k in present]
+            else:
+                keys_to_emit = ["live", "video"]
+
+            for content_key in keys_to_emit:
                 totals = acc[content_key]
                 date_rows.append(
                     {
@@ -229,7 +288,8 @@ def collect_metrics_by_date(
                         "impression": int(round(totals["impression"])),
                     }
                 )
-        results_by_date[date_str] = date_rows
+        if date_rows:
+            results_by_date[date_str] = date_rows
 
     return results_by_date
 
