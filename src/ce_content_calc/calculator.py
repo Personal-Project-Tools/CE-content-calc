@@ -12,7 +12,9 @@ from ce_content_calc.xlsx_io import read_xlsx_rows
 
 
 _TRAILING_UNIT_RE = re.compile(r"\s*\([^)]*\)\s*$")
-_NON_NUMERIC_RE = re.compile(r"[^0-9.\-]")
+_NON_NUMERIC_KEEP_SEP_RE = re.compile(r"[^0-9.,\-]")
+_COMMA_THOUSANDS_RE = re.compile(r"^-?\d{1,3}(,\d{3})+$")
+_COMMA_DECIMAL_RE = re.compile(r"^-?\d+,\d{1,2}$")
 
 
 def _normalize_header(raw: str) -> str:
@@ -41,26 +43,61 @@ def resolve_column_index(
 
 
 def parse_numeric(raw: str) -> float:
-    """Parse cell text into a float, defaulting to 0.0 for empty or non-numeric cells."""
+    """Parse cell text (including US/SEA/EU currency & thousand separators) into a float."""
     text = str(raw or "").strip()
     if not text:
         return 0.0
-    cleaned = _NON_NUMERIC_RE.sub("", text)
-    if not cleaned or cleaned in ("-", "."):
+    cleaned = _NON_NUMERIC_KEEP_SEP_RE.sub("", text)
+    if not cleaned or cleaned in ("-", ".", ","):
         return 0.0
+
+    has_dot = "." in cleaned
+    has_comma = "," in cleaned
+    if has_dot and has_comma:
+        if cleaned.rfind(",") > cleaned.rfind("."):
+            # European/ID format: 1.234,50
+            cleaned = cleaned.replace(".", "").replace(",", ".")
+        else:
+            # Standard format: 1,234.50
+            cleaned = cleaned.replace(",", "")
+    elif has_comma:
+        if _COMMA_THOUSANDS_RE.match(cleaned):
+            cleaned = cleaned.replace(",", "")
+        elif _COMMA_DECIMAL_RE.match(cleaned):
+            cleaned = cleaned.replace(",", ".")
+        else:
+            cleaned = cleaned.replace(",", "")
+    elif has_dot and cleaned.count(".") >= 2:
+        # Multi-dot thousands separator (e.g. Rp1.234.567)
+        cleaned = cleaned.replace(".", "")
+
     try:
         return float(cleaned)
     except ValueError:
         return 0.0
 
 
-def compute_file_metrics(rows: list[list[str]], content_key: str) -> dict[str, float]:
-    """Compute revenue, product_impression, and impression totals for one report sheet."""
-    rules = METRIC_RULES[content_key]
-    header_idx = next(
+def _find_header_row_index(rows: list[list[str]], rules: dict[str, dict[str, object]]) -> int:
+    """Locate the table header row by matching known metric headers first, then >=5 non-empty cells."""
+    all_targets = {
+        _normalize_header(name)
+        for metric_cfg in rules.values()
+        for name in metric_cfg["headers"]  # type: ignore[index]
+    }
+    for i, row in enumerate(rows[:20]):
+        norm_cells = {_normalize_header(c) for c in row if str(c).strip()}
+        if norm_cells & all_targets:
+            return i
+    return next(
         (i for i, row in enumerate(rows) if sum(1 for cell in row if str(cell).strip()) >= 5),
         -1,
     )
+
+
+def compute_file_metrics(rows: list[list[str]], content_key: str) -> dict[str, float]:
+    """Compute revenue, product_impression, and impression totals for one report sheet."""
+    rules = METRIC_RULES[content_key]
+    header_idx = _find_header_row_index(rows, rules)
     if header_idx < 0:
         return {"revenue": 0.0, "product_impression": 0.0, "impression": 0.0}
 

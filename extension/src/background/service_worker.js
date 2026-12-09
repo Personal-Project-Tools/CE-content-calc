@@ -1,6 +1,6 @@
 importScripts('export_engine.js');
 
-const BG_VERSION = '3.3.0';
+const BG_VERSION = '3.3.1';
 const NATIVE_HOST_NAME = 'com.ce_content_calc.host';
 
 const TIKTOK_DOMAIN_KEYWORDS = [
@@ -446,7 +446,9 @@ function runNativeCalculateAndCleanup({
   contentTypes = null,
   targetSellers = null,
   targetPeriods = null,
-  stagingSubdir = null
+  stagingSubdir = null,
+  stagingDir = null,
+  expectedFileCount = 0
 } = {}) {
   if (inflightCalcPromise) {
     return inflightCalcPromise;
@@ -487,6 +489,12 @@ function runNativeCalculateAndCleanup({
     }
     if (stagingSubdir) {
       nativePayload.stagingSubdir = String(stagingSubdir);
+    }
+    if (stagingDir) {
+      nativePayload.stagingDir = String(stagingDir);
+    }
+    if (Number(expectedFileCount) > 0) {
+      nativePayload.expectedFileCount = Number(expectedFileCount);
     }
 
     chrome.runtime.sendNativeMessage(

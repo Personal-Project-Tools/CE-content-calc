@@ -234,13 +234,15 @@ def run_calculate_and_cleanup(
     target_sellers: list[str] | None = None,
     target_periods: list[str] | None = None,
     staging_subdir: str | None = None,
+    staging_dir_override: Path | None = None,
+    expected_file_count: int = 0,
 ) -> dict[str, object]:
     """Calculate metrics from raw files, merge into tiktok_content_metrics.xlsx, then clean up raw files.
 
-    - `staging_subdir`: optional per-job subfolder (e.g. 'job_1796..._a1b2') isolating this run's
-      raw files from concurrent Chrome profiles/browsers.
-    - Uses an OS-level cross-process file lock around Excel read -> merge -> atomic write so
-      multiple browsers finishing simultaneously never overwrite or corrupt each other's updates.
+    - `staging_dir_override`: exact job directory resolved from Chrome's actual download path
+      (handles custom Chrome download folders or OneDrive Downloads seamlessly).
+    - `expected_file_count`: if > 0 and 0 raw files are found on disk, returns an explicit error
+      instead of silently fabricating 0-value rows.
     """
     allowed_types: set[str] | None = None
     if content_types is not None:
@@ -255,15 +257,31 @@ def run_calculate_and_cleanup(
     clean_sellers = [str(s).strip() for s in (target_sellers or []) if str(s).strip()]
     clean_periods = [str(p).strip() for p in (target_periods or []) if str(p).strip()]
 
-    # Restrict scan & cleanup strictly to this job's isolated staging subfolder when provided
+    # Prefer exact directory from Chrome's download item; fallback to default Downloads/CE-Reports/<jobId>
     safe_subdir = (
         str(staging_subdir).strip().replace("/", "").replace("\\", "").replace("..", "")
         if staging_subdir
         else ""
     )
-    effective_staging_dir = (reports_dir / safe_subdir) if safe_subdir else reports_dir
+    if staging_dir_override is not None:
+        effective_staging_dir = staging_dir_override
+    else:
+        effective_staging_dir = (reports_dir / safe_subdir) if safe_subdir else reports_dir
 
     raw_files = _find_processed_raw_files(effective_staging_dir, allowed_types=allowed_types)
+    if not raw_files and expected_file_count > 0:
+        return {
+            "ok": False,
+            "error": (
+                f"Downloaded {expected_file_count} report file(s) but could not locate them in "
+                f"'{effective_staging_dir}'. Please check your Chrome Downloads folder."
+            ),
+            "new_results": {},
+            "output_file": str(output_path),
+            "deleted_files": 0,
+            "freed_bytes": 0,
+        }
+
     has_explicit_targets = bool(clean_sellers and clean_periods and allowed_types)
 
     if not raw_files and not has_explicit_targets:
@@ -391,12 +409,17 @@ def handle_native_request(message: dict[str, object]) -> dict[str, object]:
         target_periods = raw_periods if isinstance(raw_periods, list) else None
         raw_subdir = message.get("stagingSubdir")
         staging_subdir = str(raw_subdir).strip() if raw_subdir else None
+        raw_dir_override = message.get("stagingDir")
+        staging_dir_override = Path(str(raw_dir_override).strip()) if raw_dir_override else None
+        expected_file_count = int(message.get("expectedFileCount") or 0)
         return run_calculate_and_cleanup(
             delete_raw=delete_raw,
             content_types=content_types,
             target_sellers=target_sellers,
             target_periods=target_periods,
             staging_subdir=staging_subdir,
+            staging_dir_override=staging_dir_override,
+            expected_file_count=expected_file_count,
         )
 
     return {"ok": False, "error": f"Unknown native host action: {action}"}

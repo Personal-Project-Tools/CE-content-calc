@@ -27,29 +27,29 @@ CONTENT_TYPES = {
 METRIC_RULES = {
     "live": {
         "revenue": {
-            "headers": ("LIVE-attributed GMV",),
+            "headers": ("LIVE-attributed GMV", "Direct GMV", "LIVE GMV", "GMV"),
             "fallback_index": 5,  # 1-based col 6 -> 0-based index 5
         },
         "product_impression": {
-            "headers": ("Product Impressions",),
+            "headers": ("Product Impressions", "Product impressions", "Product Views"),
             "fallback_index": 25,  # 1-based col 26 -> 0-based index 25
         },
         "impression": {
-            "headers": ("Views",),
+            "headers": ("Views", "LIVE Views", "Live Views"),
             "fallback_index": 19,  # 1-based col 20 -> 0-based index 19
         },
     },
     "video": {
         "revenue": {
-            "headers": ("Video-attributed GMV",),
+            "headers": ("Video-attributed GMV", "Shoppable video GMV", "Direct GMV", "GMV"),
             "fallback_index": 22,  # 0-based index 22
         },
         "product_impression": {
-            "headers": ("Product Impressions",),
+            "headers": ("Product Impressions", "Product impressions", "Product Views"),
             "fallback_index": 13,  # 0-based index 13
         },
         "impression": {
-            "headers": ("Video Views", "Video views", "VV"),
+            "headers": ("Video Views", "Video views", "VV", "Views"),
             "fallback_index": 7,  # 0-based index 7
         },
     },
